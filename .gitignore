@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+data/
+auth_info*/
+session/
+sessions/
+*.pem
+*.key
+*.db*
+*.log
+coverage/

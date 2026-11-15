@@ -1,0 +1,18 @@
+import { normalizeMessageContent, type WAMessage } from 'baileys';
+import { Service } from './service.js';
+
+// pushName identifica o participante em grupos, não a conversa.
+export function ingestMessage(service: Service, message: WAMessage) {
+ const key = message.key;
+ if (!key.remoteJid || !key.id || key.remoteJid === 'status@broadcast' || key.remoteJid.endsWith('@newsletter')) return;
+ service.store.chat(key.remoteJid);
+ service.lastSync = new Date().toISOString();
+ if (!service.store.allowed(key.remoteJid)) return service.store.hasAllowedCounterpart(key.remoteJid)?'blocked_linked_identity':'blocked_policy';
+ const content = normalizeMessageContent(message.message);
+ const text = content?.conversation ?? content?.extendedTextMessage?.text;
+ if (text) {
+  service.store.message(key.remoteJid, key.id, key.participant ?? String(!!key.fromMe), Number(message.messageTimestamp ?? 0) * 1000, text);
+  return 'text_stored';
+ }
+ return 'unsupported_content';
+}
