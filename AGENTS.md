@@ -56,3 +56,6 @@ Somente texto, contatos, conversas, leitura, pesquisa e envio controlado. Sem di
 
 ## Continuidade
 Manter README com instalação, execução, pareamento, concessão de acesso, exemplos MCP, aprovação, diagnóstico e limitações. Manter `docs/PROGRESS.md` com decisões, etapa atual, verificações e próximos passos, sem dados pessoais. Ao concluir uma etapa, explicar o resultado e o próximo comando necessário.
+
+## Atualização de escopo — modos de envio (2026-11-15)
+Por instrução posterior do operador para seguir os princípios do ConnectChats, permitir também auto_send explicitamente habilitado pelo operador por conversa na CLI. Nesse modo, a autorização persistente permite send_message sem aprovação individual; não representar isso como aprovação humana de um rascunho. draft_and_send mantém aprovação individual pela CLI. A IA continua sem permissão para conceder acesso ou habilitar auto_send. Sem liberação global implícita, respostas automáticas ou alterações nas políticas reais para demonstração.

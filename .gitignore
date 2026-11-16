@@ -12,3 +12,5 @@ sessions/
 *.db*
 *.log
 coverage/
+secrets/
+artifacts/

@@ -12,6 +12,7 @@ export function ingestMessage(service: Service, message: WAMessage) {
  const text = content?.conversation ?? content?.extendedTextMessage?.text;
  if (text) {
   service.store.message(key.remoteJid, key.id, key.participant ?? String(!!key.fromMe), Number(message.messageTimestamp ?? 0) * 1000, text);
+  service.store.db.prepare('UPDATE messages SET provider_key=? WHERE chat=? AND provider_id=? AND sender=?').run(JSON.stringify({remoteJid:key.remoteJid,id:key.id,fromMe:!!key.fromMe,participant:key.participant}),key.remoteJid,key.id,key.participant??String(!!key.fromMe));
   return 'text_stored';
  }
  return 'unsupported_content';

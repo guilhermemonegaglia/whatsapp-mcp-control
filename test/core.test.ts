@@ -89,7 +89,7 @@ test('MCP real por stdio: descoberta, schemas e chamada demo',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'wa-mcp-'));
  const transport=new StdioClientTransport({command:process.execPath,args:[resolve('dist/cli.js'),'serve'],env:{...process.env,WA_MODE:'demo',WA_DATA_DIR:dir} as Record<string,string>,stderr:'pipe'});
  const client=new Client({name:'test',version:'1'});
- try{await client.connect(transport);assert.equal((await client.listTools()).tools.length,5);
+ try{await client.connect(transport);const list=(await client.listTools()).tools;assert.equal(list.length,11);assert.ok(!list.some(t=>t.name.includes('approve')&&t.name!=='send_approved_draft'));
  const second=spawnSync(process.execPath,[resolve('dist/cli.js'),'chats'],{env:{...process.env,WA_MODE:'demo',WA_DATA_DIR:dir},encoding:'utf8'});assert.equal(second.status,1);assert.equal(second.stdout,'');assert.equal(JSON.parse(second.stderr.trim()).code,'OWNER_LOCKED');
  const r=await client.callTool({name:'connection_status',arguments:{}});assert.equal(r.structuredContent?.mode,'demo');
  const chats=await client.callTool({name:'list_chats',arguments:{}});assert.deepEqual(chats.structuredContent?.items,[]);
