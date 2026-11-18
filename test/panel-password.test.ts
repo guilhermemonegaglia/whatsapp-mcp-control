@@ -4,9 +4,9 @@ import { mkdtempSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { savePanelPassword,loadPanelPassword } from '../src/panel-password.js';
+import { savePanelPassword,loadPanelPassword,validatePanelPassword } from '../src/panel-password.js';
 import { startupDiagnostic } from '../src/errors.js';
-const fixture='senha-ficticia-para-testes';
+const fixture='Senha-ficticia-para-testes!';
 function errorCode(fn:()=>unknown,expected:string){assert.throws(fn,error=>startupDiagnostic(error).code===expected);}
 
 test('senha: identifica tamanho, divergência e espaços sem revelar conteúdo',()=>{
@@ -17,8 +17,19 @@ test('senha: identifica tamanho, divergência e espaços sem revelar conteúdo',
  errorCode(()=>savePanelPassword(path,'x'.repeat(257),'x'.repeat(257)),'PASSWORD_TOO_LONG');
  errorCode(()=>loadPanelPassword(path),'PANEL_PASSWORD_MISSING');
  savePanelPassword(path,fixture,fixture);assert.equal(loadPanelPassword(path),fixture);
- errorCode(()=>savePanelPassword(path,'outra-senha-ficticia','outra-senha-ficticia'),'PASSWORD_EXISTS');
+ errorCode(()=>savePanelPassword(path,'Outra-senha-ficticia!','Outra-senha-ficticia!'),'PASSWORD_EXISTS');
  assert.equal(readFileSync(path,'utf8'),fixture);
+});
+
+test('senha: exige 10–256 caracteres, minúscula, maiúscula e símbolo, sem exigir número',()=>{
+ validatePanelPassword('Abcdefghi!');
+ validatePanelPassword('Ábcdefghi!');
+ validatePanelPassword('A!'+'a'.repeat(254));
+ errorCode(()=>validatePanelPassword('Abcdefgh!'),'PASSWORD_TOO_SHORT');
+ errorCode(()=>validatePanelPassword('ABCDEFGHI!'),'PASSWORD_LOWERCASE');
+ errorCode(()=>validatePanelPassword('abcdefghi!'),'PASSWORD_UPPERCASE');
+ errorCode(()=>validatePanelPassword('Abcdefghi1'),'PASSWORD_SPECIAL');
+ errorCode(()=>validatePanelPassword('Abcde fghi'),'PASSWORD_SPECIAL');
 });
 
 test('CLI painel sem arquivo de senha explica como configurar e pode tentar novamente',()=>{

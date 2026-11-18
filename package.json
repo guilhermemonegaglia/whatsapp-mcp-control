@@ -1,5 +1,10 @@
 {
-  "name": "whatsapp-personal-mcp",
+  "name": "whatsapp-mcp-control",
+  "description": "Whatsapp MCP Control: conector pessoal WhatsApp via MCP com painel e acesso controlado por conversa.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/guilhermemonegaglia/whatsapp-mcp-control.git"
+  },
   "version": "0.2.0",
   "private": true,
   "type": "module",

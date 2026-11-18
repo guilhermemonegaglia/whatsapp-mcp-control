@@ -1,12 +1,19 @@
 import { createServer,type IncomingMessage,type ServerResponse } from 'node:http';
-import { readFileSync } from 'node:fs';
-import { randomBytes,scryptSync,timingSafeEqual,createHash } from 'node:crypto';
+import { readFileSync,existsSync,createReadStream } from 'node:fs';
+import { mkdtemp,unlink,rmdir,chmod,open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { backup,DatabaseSync } from 'node:sqlite';
+import { randomBytes,scryptSync,timingSafeEqual,createHash,randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import QRCode from 'qrcode';
 import { Service } from './service.js';
 import { connect } from './whatsapp.js';
 import { syncMetadata,type MetadataSource } from './metadata.js';
 import { StartupError } from './errors.js';
+import { validatePanelPassword } from './panel-password.js';
+import { MAX_BACKUP_BYTES,validateBackup,restoreDirectory,pendingRestore,queueRestore,cancelRestore } from './restore.js';
 
 export interface PanelConnection {
  start(pair:boolean):void; stop():void; qr():string|undefined;
@@ -34,8 +41,8 @@ export function panelConnection(service:Service):PanelConnection {
   }
  };
 }
-type Config={host:string;port:number;origin:string;password:string};
-type Session={csrf:string;expires:number};
+type Config={host:string;port:number;origin:string;password:string;mcpStdio?:boolean;dataDir?:string};
+type Session={id:string;csrf:string;created:number;expires:number};
 class HttpError extends Error {constructor(public status:number,message:string){super(message);}}
 const assetNames={'/':'index.html','/app.js':'app.js','/style.css':'style.css'} as const;
 const key=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -52,9 +59,23 @@ export async function startPanel(service:Service,config:Config,connection=panelC
  const origin=new URL(config.origin);
  if(origin.origin!==config.origin||origin.protocol!=='http:'||!['127.0.0.1','localhost','[::1]'].includes(origin.hostname))throw Error('Painel desta etapa exige Origin HTTP local.');
  if(!['127.0.0.1','::1','0.0.0.0'].includes(config.host))throw Error('Bind inválido.');
- z.string().min(16).max(256).parse(config.password);
+ validatePanelPassword(config.password);
  const salt=randomBytes(32),passwordHash=scryptSync(config.password,salt,32);
  const sessions=new Map<string,Session>();
+ const started=Date.now();let exporting=false;
+ let uploading=false;
+ const uploads=new Map<string,{file:string;session:string;expires:number}>();
+ const discardUpload=async(id:string)=>{const item=uploads.get(id);if(item){uploads.delete(id);await unlink(item.file).catch(()=>{});}};
+ const expiry=setInterval(()=>{for(const [id,item]of uploads)if(item.expires<Date.now())void discardUpload(id);},60000);expiry.unref();
+ const version=String(JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version);
+ const counts=()=>service.store.db.prepare(`SELECT
+  (SELECT count(*) FROM chats) chats,
+  (SELECT count(*) FROM chats WHERE policy!='off') authorized,
+  (SELECT count(*) FROM direct_send) direct_send,
+  (SELECT count(*) FROM messages WHERE deleted=0) messages,
+  (SELECT count(*) FROM drafts WHERE state IN ('draft','approved') AND expires>?) pending,
+  (SELECT count(*) FROM drafts WHERE state='unknown') unknown`).get(Date.now());
+ service.store.audit('panel','panel_started');
  let windowStart=Date.now(),attempts=0,requests=0;
  const json=(res:ServerResponse,status:number,value:unknown)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
  const server=createServer({maxHeaderSize:8192,requestTimeout:15000,headersTimeout:10000},(req,res)=>{void (async()=>{
@@ -72,10 +93,11 @@ export async function startPanel(service:Service,config:Config,connection=panelC
   if(req.method==='POST'&&path==='/api/login'){
    if(++attempts>5)throw new HttpError(429,'Muitas tentativas; aguarde um minuto.');
    const input=z.strictObject({password:z.string().max(256)}).parse(await body(req));
-   if(!timingSafeEqual(passwordHash,scryptSync(input.password,salt,32)))throw new HttpError(401,'Senha incorreta.');
+   if(!timingSafeEqual(passwordHash,scryptSync(input.password,salt,32))){service.store.audit('panel','login','error');throw new HttpError(401,'Senha incorreta.');}
    for(const [id,session] of sessions)if(session.expires<Date.now())sessions.delete(id);
    if(sessions.size>=10)sessions.delete(sessions.keys().next().value!);
-   const token=randomBytes(32).toString('hex'),session={csrf:randomBytes(32).toString('hex'),expires:Date.now()+8*3600000};sessions.set(key(token),session);
+   const token=randomBytes(32).toString('hex'),session={id:randomUUID(),csrf:randomBytes(32).toString('hex'),created:Date.now(),expires:Date.now()+8*3600000};sessions.set(key(token),session);
+   service.store.audit('panel','login');
    res.setHeader('Set-Cookie',`wa_panel=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800`);json(res,200,{csrf:session.csrf});return;
   }
   const token=req.headers.cookie?.match(/(?:^|;\s*)wa_panel=([a-f0-9]{64})(?:;|$)/)?.[1];
@@ -83,7 +105,30 @@ export async function startPanel(service:Service,config:Config,connection=panelC
   if(!session||session.expires<Date.now())throw new HttpError(401,'Entre no painel.');
   if(req.method==='POST'&&req.headers['x-csrf-token']!==session.csrf)throw new HttpError(403,'Confirmação de sessão inválida.');
   if(req.method==='GET'&&path==='/api/session'){json(res,200,{csrf:session.csrf});return;}
-  if(req.method==='POST'&&path==='/api/logout'){sessions.delete(key(token!));res.setHeader('Set-Cookie','wa_panel=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{ok:true});return;}
+  if(req.method==='GET'&&path==='/api/backup/import-status'){const pending=config.dataDir?pendingRestore(config.dataDir):null;json(res,200,{available:!!config.dataDir,pending:pending?{created:pending.created}:null,max_bytes:MAX_BACKUP_BYTES});return;}
+  if(req.method==='POST'&&path==='/api/logout'){sessions.delete(key(token!));service.store.audit('panel','logout');res.setHeader('Set-Cookie','wa_panel=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{ok:true});return;}
+  if(req.method==='GET'&&path==='/api/overview'){
+   json(res,200,{...service.call('connection_status',{}),started,uptime_seconds:Math.floor((Date.now()-started)/1000),counts:counts(),last_metadata_sync:service.store.db.prepare("SELECT value FROM metadata WHERE id='last_metadata_sync'").get()?.value??null});return;
+  }
+  if(req.method==='GET'&&path==='/api/settings'){json(res,200,service.store.settings());return;}
+  if(req.method==='GET'&&path==='/api/system'){
+   const db=service.store.db;
+   json(res,200,{version,node:process.version,platform:process.platform,in_container:existsSync('/.dockerenv'),started,
+    database_bytes:Number(db.prepare('PRAGMA page_count').get()!.page_count)*Number(db.prepare('PRAGMA page_size').get()!.page_size),
+    migrations:db.prepare('SELECT version FROM migrations ORDER BY version').all().map(r=>r.version),
+    session_saved:!!db.prepare("SELECT 1 FROM auth WHERE id='creds'").get(),
+    mcp_stdio:config.mcpStdio??false,mcp_remote:false,panel_origin:config.origin,counts:counts()});return;
+  }
+  if(req.method==='GET'&&path==='/api/sessions'){
+   json(res,200,{items:[...sessions.values()].filter(s=>s.expires>Date.now()).map(s=>({id:s.id,created:s.created,expires:s.expires,current:s.id===session.id}))});return;
+  }
+  if(req.method==='GET'&&path==='/api/activity'){
+   const q=new URL(req.url!,config.origin).searchParams;
+   const cursor=z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(q.get('cursor')??Number.MAX_SAFE_INTEGER);
+   const source=z.enum(['all','panel','mcp','server']).parse(q.get('source')??'all');
+   const rows=service.store.db.prepare("SELECT id,time,source,event,outcome FROM activity WHERE id<? AND (?='all' OR source=?) ORDER BY id DESC LIMIT 51").all(cursor,source,source);
+   json(res,200,{items:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null});return;
+  }
   if(req.method==='GET'&&path==='/api/status'){json(res,200,{...service.call('connection_status',{}),qr_available:!!connection.qr()});return;}
   if(req.method==='GET'&&path==='/api/qr'){
    const qr=connection.qr();if(!qr)throw new HttpError(404,'Nenhum QR ativo.');
@@ -92,13 +137,79 @@ export async function startPanel(service:Service,config:Config,connection=panelC
   if(req.method==='GET'&&path==='/api/chats'){
    const query=new URL(req.url!,config.origin).searchParams;
    const cursor=z.string().max(200).parse(query.get('cursor')??''),search=z.string().max(200).parse(query.get('search')??'');
-   const rows=service.store.db.prepare("SELECT id,name,CASE WHEN EXISTS(SELECT 1 FROM direct_send d WHERE d.chat=chats.id) THEN 'auto_send' ELSE policy END AS policy FROM chats WHERE id>? AND (instr(lower(name),lower(?))>0 OR instr(id,?)>0) ORDER BY id LIMIT 51").all(cursor,search,search);
+   const policy=z.enum(['all','off','read_only','draft_and_send','auto_send']).parse(query.get('policy')??'all');
+   const kind=z.enum(['all','group','contact']).parse(query.get('kind')??'all');
+   const rows=service.store.db.prepare(`SELECT * FROM (SELECT id,name,CASE WHEN id LIKE '%@g.us' THEN 'group' ELSE 'contact' END AS kind,CASE WHEN EXISTS(SELECT 1 FROM direct_send d WHERE d.chat=chats.id) THEN 'auto_send' ELSE policy END AS policy FROM chats)
+    WHERE id>? AND (instr(lower(name),lower(?))>0 OR instr(id,?)>0) AND (?='all' OR policy=?) AND (?='all' OR kind=?) ORDER BY id LIMIT 51`).all(cursor,search,search,policy,policy,kind,kind);
    json(res,200,{items:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null});return;
   }
   if(req.method==='GET'&&path==='/api/drafts'){
    const rows=service.store.db.prepare("SELECT d.id,d.chat,c.name,d.text,d.created,d.expires,d.state FROM drafts d JOIN chats c ON c.id=d.chat WHERE c.policy!='off' ORDER BY d.created DESC,d.id DESC LIMIT 100").all();json(res,200,{items:rows});return;
   }
   if(req.method==='POST'){
+   if(path==='/api/backup/import'){
+    if(!config.dataDir)throw new HttpError(409,'Importação indisponível nesta instância.');
+    if(pendingRestore(config.dataDir))throw new HttpError(409,'Há uma importação confirmada. Reinicie o serviço ou cancele-a.');
+    if(uploading||exporting)throw new HttpError(409,'Aguarde a transferência em andamento.');
+    if(req.headers['content-type']!=='application/octet-stream')throw new HttpError(415,'Selecione um arquivo de backup .db.');
+    const length=Number(req.headers['content-length']);if(Number.isFinite(length)&&length>MAX_BACKUP_BYTES)throw new HttpError(413,'O limite é 100 MB.');
+    uploading=true;const id=randomUUID(),file=join(restoreDirectory(config.dataDir),`upload-${id}.db`);
+    try{
+     for(const [previous,item]of uploads)if(item.session===session.id)await discardUpload(previous);
+     const fd=await open(file,'wx',0o600);let size=0;
+     try{for await(const chunk of req){const data=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);size+=data.length;if(size>MAX_BACKUP_BYTES)throw new HttpError(413,'O limite é 100 MB.');await fd.writeFile(data);}await fd.sync();}finally{await fd.close();}
+     let summary:ReturnType<typeof validateBackup>;
+     try{summary=validateBackup(file);}catch{throw new HttpError(400,'Backup inválido ou incompatível. Use um .db exportado por esta versão do painel, íntegro e sem alterações de estrutura.');}
+     uploads.set(id,{file,session:session.id,expires:Date.now()+15*60000});
+     service.store.audit('panel','backup_validated');json(res,200,{import_id:id,summary,mode:service.mode});return;
+    }catch(error){await unlink(file).catch(()=>{});throw error;}finally{uploading=false;}
+   }
+   if(path==='/api/backup/discard'){
+    const a=z.strictObject({import_id:z.string().uuid()}).parse(await body(req));
+    if(uploads.get(a.import_id)?.session!==session.id)throw new HttpError(404,'Importação não encontrada.');
+    await discardUpload(a.import_id);json(res,200,{ok:true});return;
+   }
+   if(path==='/api/backup/restore'){
+    if(!config.dataDir)throw new HttpError(409,'Importação indisponível nesta instância.');
+    const a=z.strictObject({import_id:z.string().uuid(),confirmation:z.literal('RESTAURAR')}).parse(await body(req));
+    const item=uploads.get(a.import_id);
+    if(!item||item.session!==session.id||item.expires<Date.now())throw new HttpError(409,'Importação expirada. Selecione o arquivo novamente.');
+    if(pendingRestore(config.dataDir))throw new HttpError(409,'Já existe uma importação confirmada.');
+    queueRestore(config.dataDir,item.file,service.mode==='real'?'real':'demo');uploads.delete(a.import_id);
+    service.store.audit('panel','backup_import_scheduled');json(res,200,{ok:true,restart_required:true});return;
+   }
+   if(path==='/api/backup/cancel'){
+    if(!config.dataDir)throw new HttpError(409,'Importação indisponível nesta instância.');
+    z.strictObject({confirmation:z.literal('CANCELAR')}).parse(await body(req));cancelRestore(config.dataDir);service.store.audit('panel','backup_import_cancelled');json(res,200,{ok:true});return;
+   }
+   if(path==='/api/settings'){json(res,200,service.store.saveSettings(await body(req)));return;}
+   if(path==='/api/sessions/revoke'){
+    const a=z.strictObject({session_id:z.string().uuid()}).parse(await body(req));
+    for(const [id,s] of sessions)if(s.id===a.session_id)sessions.delete(id);
+    service.store.audit('panel','session_revoked');json(res,200,{ok:true});return;
+   }
+   if(path==='/api/diagnostics'){
+    z.strictObject({}).parse(await body(req));const db=service.store.db;
+    const integrity=db.prepare('PRAGMA quick_check').all().every(r=>r.quick_check==='ok');
+    const foreign_keys=db.prepare('PRAGMA foreign_key_check').all().length===0;
+    service.store.audit('panel','diagnostics',integrity&&foreign_keys?'ok':'error');json(res,200,{integrity,foreign_keys,checked_at:Date.now()});return;
+   }
+   if(path==='/api/backup'){
+    const a=z.strictObject({confirmation:z.literal('EXPORTAR')}).parse(await body(req));void a;
+    if(exporting)throw new HttpError(409,'Já existe uma exportação em andamento.');exporting=true;
+    let directory:string|undefined;
+    try{
+     directory=await mkdtemp(join(tmpdir(),'wa-panel-backup-'));
+     const file=join(directory,'backup.db');await backup(service.store.db,file);
+     if(process.platform!=='win32')await chmod(file,0o600);
+     const check=new DatabaseSync(file,{readOnly:true});let valid=false;
+     try{valid=check.prepare('PRAGMA integrity_check').all().every(r=>r.integrity_check==='ok')&&check.prepare('PRAGMA foreign_key_check').all().length===0;}finally{check.close();}
+     if(!valid)throw new HttpError(409,'Não foi possível validar o backup.');
+     service.store.audit('panel','backup_exported');
+     res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':`attachment; filename="whatsapp-mcp-control-${new Date().toISOString().slice(0,10)}.db"`});
+     await pipeline(createReadStream(file),res);return;
+    }finally{exporting=false;if(directory){await unlink(join(directory,'backup.db')).catch(()=>{});await rmdir(directory).catch(()=>{});}}
+   }
    if(path==='/api/policy'){
     const a=z.strictObject({chat_id:z.string().min(1).max(200),policy:z.enum(['off','read_only','draft_and_send','auto_send'])}).parse(await body(req));service.store.policy(a.chat_id,a.policy);json(res,200,{ok:true});return;
    }
@@ -110,8 +221,8 @@ export async function startPanel(service:Service,config:Config,connection=panelC
     else {json(res,200,await service.drafts.send(a.draft_id));return;}
     json(res,200,service.drafts.status(a.draft_id));return;
    }
-   if(path==='/api/connect'){connection.start(true);json(res,200,{ok:true});return;}
-   if(path==='/api/sync'){json(res,200,await connection.sync());return;}
+   if(path==='/api/connect'){connection.start(true);service.store.audit('panel','connection_requested');json(res,200,{ok:true});return;}
+   if(path==='/api/sync'){const result=await connection.sync();service.store.db.prepare("INSERT INTO metadata VALUES('last_metadata_sync',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").run(new Date().toISOString());service.store.audit('panel','metadata_sync');json(res,200,result);return;}
   }
   throw new HttpError(404,'Página não encontrada.');
  })().catch(error=>{
@@ -121,5 +232,5 @@ export async function startPanel(service:Service,config:Config,connection=panelC
  server.maxConnections=50;server.setTimeout(100000);
  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(config.port,config.host,()=>{server.off('error',reject);resolve();});});
  if(service.mode==='real')try{connection.start(false);}catch(error){if(error instanceof StartupError&&error.code==='SESSION_REQUIRED')service.state='pairing_required';else{server.close();throw error;}}
- return {server,close(){connection.stop();sessions.clear();server.closeAllConnections();server.close();}};
+ return {server,close(){clearInterval(expiry);for(const id of uploads.keys())void discardUpload(id);connection.stop();sessions.clear();server.closeAllConnections();server.close();}};
 }

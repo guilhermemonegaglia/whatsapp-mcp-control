@@ -2,6 +2,7 @@ import { mkdirSync,chmodSync,existsSync } from 'node:fs';
 import { loadPanelPassword } from './panel-password.js';
 import { startPanel } from './panel.js';
 import { acquireOwner } from './owner.js';
+import { applyPendingRestore } from './restore.js';
 import { resolve,join } from 'node:path';
 import { z } from 'zod';
 import { Store } from './store.js';
@@ -28,7 +29,10 @@ async function main(){
  process.once('SIGINT',()=>{if(command==='history')process.stderr.write('{"event":"history_interrupted","help":"Consulta interrompida pelo terminal antes de terminar. Não representa resposta vazia do WhatsApp."}\n');process.exit(130);});
  process.once('SIGTERM',()=>process.exit(143));
  try{
+ let restored=false;
+ try{if(command==='panel'||command==='serve')restored=await applyPendingRestore(dir,config.WA_MODE);}catch{throw new StartupError('RESTORE_FAILED');}
  store=new Store(join(dir,'store.db'));if(process.platform!=='win32')chmodSync(join(dir,'store.db'),0o600);
+ if(restored)store.audit('panel','backup_imported');
  const service=new Service(store,config.WA_MODE);
  service.drafts.recover();
  service.history.interrupt();interruptHistory=()=>service.history.interrupt();
@@ -62,7 +66,7 @@ async function main(){
  if(command==='panel'||(command==='serve'&&process.env.WA_PANEL_ENABLED==='true')){
   const host=z.enum(['127.0.0.1','::1','0.0.0.0']).parse(process.env.WA_PANEL_HOST??'127.0.0.1');
   const port=z.coerce.number().int().min(1).max(65535).parse(process.env.WA_PANEL_PORT??'8787');
-  const panel=await startPanel(service,{host,port,origin:process.env.WA_PANEL_ORIGIN??`http://127.0.0.1:${port}`,password:loadPanelPassword(resolve(process.env.WA_PANEL_PASSWORD_FILE??'./secrets/panel-password.txt'))});
+  const panel=await startPanel(service,{host,port,origin:process.env.WA_PANEL_ORIGIN??`http://127.0.0.1:${port}`,password:loadPanelPassword(resolve(process.env.WA_PANEL_PASSWORD_FILE??'./secrets/panel-password.txt')),mcpStdio:command==='serve',dataDir:dir});
   stop=()=>panel.close();process.stderr.write(JSON.stringify({event:'panel_ready',mode:config.WA_MODE})+'\n');
   if(command==='serve'){const server=await serve(service);server.server.onclose=()=>process.exit(0);}
   return;

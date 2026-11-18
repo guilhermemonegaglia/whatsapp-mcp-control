@@ -3,21 +3,24 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync,writeFileSync,unlinkSync,rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Store } from '../src/store.js';
-import { Service } from '../src/service.js';
+import { Service,schemas } from '../src/service.js';
 import { startPanel,type PanelConnection } from '../src/panel.js';
 
-const password='fixture-password-at-least-sixteen';
-async function fixture(){
+const password='Fixture-password-at-least-ten!';
+async function fixture(dataDir?:string){
  const store=new Store(':memory:');store.chat('fixture','<script>nome não confiável</script>');store.chat('blocked','Bloqueado');store.policy('fixture','draft_and_send');
  const api=new Service(store,'demo');let starts=0;
  const connection:PanelConnection={start(){starts++;},stop(){},qr:()=> 'QR-FICTICIO-SEM-CONTA',sync:async()=>({mode:'demo'})};
- const panel=await startPanel(api,{host:'127.0.0.1',port:0,origin:'http://127.0.0.1:8787',password},connection);
+ const panel=await startPanel(api,{host:'127.0.0.1',port:0,origin:'http://127.0.0.1:8787',password,dataDir},connection);
  const port=(panel.server.address() as AddressInfo).port;
- const http=(path:string,options:{method?:string;data?:unknown;cookie?:string;csrf?:string;origin?:string;host?:string}={})=>new Promise<{status:number;headers:import('node:http').IncomingHttpHeaders;text:string;json:any}>((resolve,reject)=>{
-  const data=options.data===undefined?undefined:JSON.stringify(options.data);
-  const req=request({host:'127.0.0.1',port,path,method:options.method??(data===undefined?'GET':'POST'),headers:{Host:options.host??'127.0.0.1:8787',Origin:options.origin??'http://127.0.0.1:8787',...(data===undefined?{}:{'Content-Type':'application/json'}),...(options.cookie?{Cookie:options.cookie}:{}),...(options.csrf?{'X-CSRF-Token':options.csrf}:{})}},res=>{
-   const chunks:Buffer[]=[];res.on('data',c=>chunks.push(c));res.on('end',()=>{const text=Buffer.concat(chunks).toString();let json;try{json=JSON.parse(text);}catch{}resolve({status:res.statusCode!,headers:res.headers,text,json});});
+ const http=(path:string,options:{method?:string;data?:unknown;raw?:Buffer;cookie?:string;csrf?:string;origin?:string;host?:string}={})=>new Promise<{status:number;headers:import('node:http').IncomingHttpHeaders;text:string;buffer:Buffer;json:any}>((resolve,reject)=>{
+  const data=options.raw??(options.data===undefined?undefined:JSON.stringify(options.data));
+  const req=request({host:'127.0.0.1',port,path,method:options.method??(data===undefined?'GET':'POST'),headers:{Host:options.host??'127.0.0.1:8787',Origin:options.origin??'http://127.0.0.1:8787',...(data===undefined?{}:{'Content-Type':options.raw?'application/octet-stream':'application/json'}),...(options.cookie?{Cookie:options.cookie}:{}),...(options.csrf?{'X-CSRF-Token':options.csrf}:{})}},res=>{
+   const chunks:Buffer[]=[];res.on('data',c=>chunks.push(c));res.on('end',()=>{const buffer=Buffer.concat(chunks),text=buffer.toString();let json;try{json=JSON.parse(text);}catch{}resolve({status:res.statusCode!,headers:res.headers,text,buffer,json});});
   });req.on('error',reject);req.end(data);
  });
  const login=async()=>{const result=await http('/api/login',{data:{password}});assert.equal(result.status,200);return {cookie:result.headers['set-cookie']![0].split(';')[0],csrf:result.json.csrf};};
@@ -65,5 +68,98 @@ test('painel: bloqueia excesso de tentativas e configuração pública HTTP',asy
   for(let i=0;i<5;i++)assert.equal((await f.http('/api/login',{data:{password:'incorreta'}})).status,401);
   assert.equal((await f.http('/api/login',{data:{password}})).status,429);
   await assert.rejects(startPanel(f.api,{host:'0.0.0.0',port:0,origin:'http://public.example',password}));
+ }finally{f.close();}
+});
+
+test('painel: aplica os mesmos requisitos da senha ao iniciar',async()=>{
+ const store=new Store(':memory:'),service=new Service(store,'demo');
+ try{
+  for(const weak of ['abcdefghi!','ABCDEFGHI!','Abcdefghi1'])await assert.rejects(startPanel(service,{host:'127.0.0.1',port:0,origin:'http://127.0.0.1:8787',password:weak}));
+  const panel=await startPanel(service,{host:'127.0.0.1',port:0,origin:'http://127.0.0.1:8787',password:'Abcdefghi!'});panel.close();
+ }finally{store.close();}
+});
+
+test('painel avançado: preferências validadas, filtros, atividade privada e revogação de sessão',async()=>{
+ const f=await fixture();try{
+  for(const path of ['/api/overview','/api/settings','/api/system','/api/sessions','/api/activity'])assert.equal((await f.http(path)).status,401);
+  const auth=await f.login(),other=await f.login();
+  const prefs={timezone:'UTC',draft_ttl_seconds:120,page_limit:1};
+  assert.equal((await f.http('/api/settings',{cookie:auth.cookie,data:prefs})).status,403);
+  assert.equal((await f.http('/api/settings',{...auth,data:{...prefs,page_limit:101}})).status,400);
+  assert.equal((await f.http('/api/settings',{...auth,data:{...prefs,unexpected:true}})).status,400);
+  assert.deepEqual((await f.http('/api/settings',{...auth,data:prefs})).json,prefs);
+  assert.deepEqual(f.store.settings(),prefs);
+  const draft=await f.api.execute('draft_message',schemas.draft_message.parse({chat_id:'fixture',text:'TEXTO-PRIVADO-FICTICIO'}));
+  assert.equal(Number(draft.expires)-Number(draft.created),120000);
+  const explicit=await f.api.execute('draft_message',{chat_id:'fixture',text:'Outro fictício',ttl_seconds:300});
+  assert.equal(Number(explicit.expires)-Number(explicit.created),300000);
+  f.store.chat('fixture@g.us','GRUPO-PRIVADO-FICTICIO');f.store.policy('fixture@g.us','auto_send');
+  assert.equal((f.api.call('list_chats',{limit:100}).items as unknown[]).length,1);
+  assert.equal((await f.http('/api/chats?kind=group&policy=auto_send',auth)).json.items[0].id,'fixture@g.us');
+  assert.equal((await f.http('/api/chats?kind=group&policy=off',auth)).json.items.length,0);
+  assert.equal((await f.http('/api/chats?kind=invalid',auth)).status,400);
+  const activity=await f.http('/api/activity',auth);
+  assert.ok(activity.json.items.some((r:any)=>r.event==='draft_created'));
+  assert.ok(!activity.text.includes('TEXTO-PRIVADO-FICTICIO'));assert.ok(!activity.text.includes('GRUPO-PRIVADO-FICTICIO'));assert.ok(!activity.text.includes(password));
+  for(let i=0;i<60;i++)f.store.audit('mcp','read_messages');
+  const first=(await f.http('/api/activity?source=mcp',auth)).json;
+  const next=(await f.http('/api/activity?source=mcp&cursor='+first.next_cursor,auth)).json;
+  assert.equal(first.items.length,50);assert.equal(next.items.length,10);assert.ok(first.items.at(-1).id>next.items[0].id);
+  const system=(await f.http('/api/system',auth)).json;assert.equal(system.mcp_remote,false);assert.equal(system.mcp_stdio,false);assert.ok(system.migrations.includes(5));
+  assert.equal((await f.http('/api/overview',auth)).json.counts.chats,3);
+  const list=(await f.http('/api/sessions',auth)).json.items;assert.equal(list.length,2);assert.ok(!JSON.stringify(list).includes(auth.csrf));
+  const otherId=list.find((s:any)=>!s.current).id;
+  assert.equal((await f.http('/api/sessions/revoke',{...auth,data:{session_id:otherId}})).status,200);
+  assert.equal((await f.http('/api/settings',other)).status,401);assert.equal((await f.http('/api/settings',auth)).status,200);
+ }finally{f.close();}
+});
+
+test('painel avançado: backup autenticado restaura banco, sessão fictícia e configurações',async()=>{
+ const f=await fixture(),dir=mkdtempSync(join(tmpdir(),'wa-panel-test-')),file=join(dir,'restore.db');
+ try{
+  const auth=await f.login();
+  f.store.db.prepare('INSERT INTO auth VALUES(?,?)').run('creds','fake-session-only');
+  f.store.message('fixture','fake-provider','fake-sender',1234,'Mensagem fictícia no backup');
+  f.store.saveSettings({timezone:'UTC',draft_ttl_seconds:180,page_limit:20});
+  assert.equal((await f.http('/api/backup',{data:{confirmation:'EXPORTAR'}})).status,401);
+  assert.equal((await f.http('/api/backup',{cookie:auth.cookie,data:{confirmation:'EXPORTAR'}})).status,403);
+  assert.equal((await f.http('/api/backup',{...auth,data:{confirmation:'outro'}})).status,400);
+  const result=await f.http('/api/backup',{...auth,data:{confirmation:'EXPORTAR'}});
+  assert.equal(result.status,200);assert.equal(result.headers['content-type'],'application/octet-stream');
+  assert.ok(result.headers['content-disposition']?.includes('attachment'));assert.equal(result.headers['cache-control'],'no-store');
+  writeFileSync(file,result.buffer);const restored=new Store(file);
+  try{
+   assert.equal(restored.db.prepare('PRAGMA integrity_check').get()!.integrity_check,'ok');
+   assert.equal(restored.db.prepare('SELECT value FROM auth').get()!.value,'fake-session-only');
+   assert.equal(restored.db.prepare('SELECT text FROM messages').get()!.text,'Mensagem fictícia no backup');
+   assert.equal(restored.settings().page_limit,20);assert.equal(restored.allowed('fixture'),true);
+  }finally{restored.close();}
+  const diagnostic=await f.http('/api/diagnostics',{...auth,data:{}});assert.equal(diagnostic.json.integrity,true);assert.equal(diagnostic.json.foreign_keys,true);
+ }finally{f.close();try{unlinkSync(file);}catch{}try{rmdirSync(dir);}catch{}}
+});
+
+test('importação HTTP: autenticação, vínculo à sessão, confirmação, cancelamento e banco ativo preservado',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'wa-import-http-')),f=await fixture(dir);
+ try{
+  const auth=await f.login(),other=await f.login();
+  const exported=await f.http('/api/backup',{...auth,data:{confirmation:'EXPORTAR'}});
+  assert.equal((await f.http('/api/backup/import',{raw:exported.buffer})).status,401);
+  assert.equal((await f.http('/api/backup/import',{cookie:auth.cookie,raw:exported.buffer})).status,403);
+  assert.equal((await f.http('/api/backup/import',{...auth,origin:'http://evil.test',raw:exported.buffer})).status,403);
+  assert.equal((await f.http('/api/backup/import',{...auth,raw:Buffer.from('not a database')})).status,400);
+  const staged=await f.http('/api/backup/import',{...auth,raw:exported.buffer});assert.equal(staged.status,200);assert.equal(staged.json.summary.chats,2);
+  const input={import_id:staged.json.import_id,confirmation:'RESTAURAR'};
+  assert.equal((await f.http('/api/backup/restore',{...other,data:input})).status,409);
+  assert.equal((await f.http('/api/backup/restore',{...auth,data:{...input,confirmation:'errado'}})).status,400);
+  assert.equal((await f.http('/api/backup/import-status',auth)).json.pending,null);
+  assert.equal((await f.http('/api/backup/restore',{...auth,data:input})).status,200);
+  assert.ok((await f.http('/api/backup/import-status',auth)).json.pending);
+  assert.equal(f.store.db.prepare('SELECT count(*) n FROM chats').get()!.n,2);
+  assert.equal((await f.http('/api/backup/import',{...auth,raw:exported.buffer})).status,409);
+  assert.equal((await f.http('/api/backup/cancel',{...auth,data:{confirmation:'CANCELAR'}})).status,200);
+  assert.equal((await f.http('/api/backup/import-status',auth)).json.pending,null);
+  const again=await f.http('/api/backup/import',{...auth,raw:exported.buffer});
+  assert.equal((await f.http('/api/backup/discard',{...other,data:{import_id:again.json.import_id}})).status,404);
+  assert.equal((await f.http('/api/backup/discard',{...auth,data:{import_id:again.json.import_id}})).status,200);
  }finally{f.close();}
 });

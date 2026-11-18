@@ -21,7 +21,7 @@ export class Drafts {
     if(draft.chat!==chat||draft.text!==text)throw new StartupError('REQUEST_CONFLICT');
     this.store.db.exec('COMMIT');return {draft,created:false};
    }
-   const draft=this.create(chat,text,900);
+   const draft=this.create(chat,text,this.store.settings().draft_ttl_seconds);
    this.store.db.prepare('INSERT INTO send_requests VALUES(?,?)').run(requestId,draft.id);
    this.store.db.exec('COMMIT');return {draft,created:true};
   }catch(error){this.store.db.exec('ROLLBACK');throw error;}

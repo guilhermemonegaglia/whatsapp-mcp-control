@@ -6,7 +6,7 @@ import { ingestMessage } from './ingest.js';
 import { randomUUID } from 'node:crypto';
 export const page = {limit:z.number().int().min(1).max(100).default(30),cursor:z.string().max(512).optional()};
 const chatId=z.string().min(1).max(200),draftId=z.string().uuid();
-export const schemas={connection_status:z.object({}),list_chats:z.object(page),search_contacts:z.object({...page,query:z.string().min(1).max(200)}),read_messages:z.object({...page,chat_id:chatId}),search_messages:z.object({...page,query:z.string().min(1).max(200),chat_id:chatId.optional()}),draft_message:z.strictObject({chat_id:chatId,text:z.string().min(1).max(4096),ttl_seconds:z.number().int().min(60).max(86400).default(900)}),send_message:z.strictObject({request_id:z.string().uuid(),chat_id:chatId,text:z.string().min(1).max(4096)}),get_draft_status:z.strictObject({draft_id:draftId}),send_approved_draft:z.strictObject({draft_id:draftId}),request_history:z.strictObject({chat_id:chatId,count:z.number().int().min(1).max(100).default(50)}),get_history_status:z.strictObject({request_id:draftId})};
+export const schemas={connection_status:z.object({}),list_chats:z.object(page),search_contacts:z.object({...page,query:z.string().min(1).max(200)}),read_messages:z.object({...page,chat_id:chatId}),search_messages:z.object({...page,query:z.string().min(1).max(200),chat_id:chatId.optional()}),draft_message:z.strictObject({chat_id:chatId,text:z.string().min(1).max(4096),ttl_seconds:z.number().int().min(60).max(86400).optional()}),send_message:z.strictObject({request_id:z.string().uuid(),chat_id:chatId,text:z.string().min(1).max(4096)}),get_draft_status:z.strictObject({draft_id:draftId}),send_approved_draft:z.strictObject({draft_id:draftId}),request_history:z.strictObject({chat_id:chatId,count:z.number().int().min(1).max(100).default(50)}),get_history_status:z.strictObject({request_id:draftId})};
 export type Tool = keyof typeof schemas;
 export class Service {
  state='offline'; lastSync: string|null=null;
@@ -26,7 +26,7 @@ export class Service {
    if(!this.store.autoSend(a.chat_id))return {mode:this.mode,...draft,request_id:a.request_id,replayed:false,approval_required:true};
    return {mode:this.mode,...await this.drafts.send(draft.id,true),request_id:a.request_id,replayed:false,approval_required:false};
   }
-  if(tool==='draft_message'){const a=schemas.draft_message.parse(input);return {mode:this.mode,...this.drafts.create(a.chat_id,a.text,a.ttl_seconds)};}
+  if(tool==='draft_message'){const a=schemas.draft_message.parse(input);const ttl=a.ttl_seconds??this.store.settings().draft_ttl_seconds;return {mode:this.mode,...this.drafts.create(a.chat_id,a.text,ttl)};}
   if(tool==='get_draft_status')return {mode:this.mode,...this.drafts.status(schemas.get_draft_status.parse(input).draft_id)};
   if(tool==='send_approved_draft')return {mode:this.mode,...await this.drafts.send(schemas.send_approved_draft.parse(input).draft_id)};
   if(tool==='request_history'){const a=schemas.request_history.parse(input);return {mode:this.mode,...await this.history.request(a.chat_id,a.count)};}
@@ -35,8 +35,9 @@ export class Service {
  }
  call(tool:Tool, input:unknown):Record<string,unknown>{
   const a=schemas[tool].parse(input) as {limit:number,cursor?:string,query?:string,chat_id?:string};
+  a.limit=Math.min(a.limit??30,this.store.settings().page_limit);
   if(['send_message','draft_message','get_draft_status','send_approved_draft','request_history','get_history_status'].includes(tool))throw Error('Operação requer execute');
-  if(tool==='connection_status') return {mode:this.mode,state:this.state,last_sync_utc:this.lastSync,coverage:'Somente eventos recebidos enquanto autorizado; histórico parcial',timezone:'America/Sao_Paulo'};
+  if(tool==='connection_status') return {mode:this.mode,state:this.state,last_sync_utc:this.lastSync,coverage:'Somente eventos recebidos enquanto autorizado; histórico parcial',timezone:this.store.settings().timezone};
   if(a.chat_id&&!this.store.allowed(a.chat_id)) throw Error('Conversa indisponível');
   const scope=JSON.stringify([tool,a.query,a.chat_id]);
   const messages=tool==='read_messages'||tool==='search_messages';

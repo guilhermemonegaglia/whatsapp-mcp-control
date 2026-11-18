@@ -13,7 +13,7 @@ async function main(){
  const muted=new Writable({write(_chunk,_encoding,done){done();}});
  const terminal=createInterface({input:process.stdin,output:muted,terminal:true});
  try{
-  process.stderr.write('Escolha uma senha de 16 a 256 caracteres (não será exibida): ');
+  process.stderr.write('Escolha uma senha de 10 a 256 caracteres, com ao menos uma letra minúscula, uma maiúscula e um caractere especial, como !, @ ou # (não será exibida): ');
   const password=await terminal.question('');process.stderr.write('\n');validatePanelPassword(password);process.stderr.write('Repita a senha: ');
   const confirm=await terminal.question('');process.stderr.write('\n');
   savePanelPassword(path,password,confirm);

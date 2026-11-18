@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
+import { settingsSchema,defaultSettings } from './panel-settings.js';
 export class Store {
  db: DatabaseSync;
  constructor(path: string) {
@@ -25,7 +26,33 @@ export class Store {
   if(!this.db.prepare('SELECT 1 FROM migrations WHERE version=4').get())this.db.exec(`BEGIN IMMEDIATE;
    CREATE TABLE send_requests(request_id TEXT PRIMARY KEY,draft_id TEXT NOT NULL UNIQUE REFERENCES drafts(id));
    INSERT INTO migrations VALUES(4); COMMIT;`);
+  if(!this.db.prepare('SELECT 1 FROM migrations WHERE version=5').get())this.db.exec(`BEGIN IMMEDIATE;
+   CREATE TABLE activity(id INTEGER PRIMARY KEY AUTOINCREMENT,time INTEGER NOT NULL,source TEXT NOT NULL,event TEXT NOT NULL,outcome TEXT NOT NULL);
+   CREATE TRIGGER activity_retention AFTER INSERT ON activity BEGIN DELETE FROM activity WHERE id<=NEW.id-10000; END;
+   CREATE TRIGGER draft_created_activity AFTER INSERT ON drafts BEGIN
+    INSERT INTO activity(time,source,event,outcome) VALUES(CAST(unixepoch('subsec')*1000 AS INTEGER),'server','draft_created',NEW.state);
+   END;
+   CREATE TRIGGER draft_state_activity AFTER UPDATE OF state ON drafts WHEN OLD.state!=NEW.state BEGIN
+    INSERT INTO activity(time,source,event,outcome) VALUES(CAST(unixepoch('subsec')*1000 AS INTEGER),'server','draft_state',NEW.state);
+   END;
+   CREATE TRIGGER policy_activity AFTER UPDATE OF policy ON chats WHEN OLD.policy!=NEW.policy BEGIN
+    INSERT INTO activity(time,source,event,outcome) VALUES(CAST(unixepoch('subsec')*1000 AS INTEGER),'server','policy_changed',NEW.policy);
+   END;
+   CREATE TRIGGER direct_enabled_activity AFTER INSERT ON direct_send BEGIN
+    INSERT INTO activity(time,source,event,outcome) VALUES(CAST(unixepoch('subsec')*1000 AS INTEGER),'server','direct_send_enabled','ok');
+   END;
+   CREATE TRIGGER direct_disabled_activity AFTER DELETE ON direct_send BEGIN
+    INSERT INTO activity(time,source,event,outcome) VALUES(CAST(unixepoch('subsec')*1000 AS INTEGER),'server','direct_send_disabled','ok');
+   END;
+   INSERT INTO migrations VALUES(5); COMMIT;`);
  }
+ audit(source:string,event:string,outcome='ok'){
+  this.db.prepare('INSERT INTO activity(time,source,event,outcome) VALUES(?,?,?,?)').run(Date.now(),source,event,outcome);
+  // Metadados operacionais limitados, sem nomes, destinatários, mensagens ou segredos.
+  this.db.prepare('DELETE FROM activity WHERE id <= (SELECT COALESCE(MAX(id),0)-10000 FROM activity)').run();
+ }
+ settings(){const row=this.db.prepare("SELECT value FROM metadata WHERE id='panel_settings'").get();return row?settingsSchema.parse(JSON.parse(String(row.value))):{...defaultSettings};}
+ saveSettings(input:unknown){const value=settingsSchema.parse(input);this.db.prepare("INSERT INTO metadata VALUES('panel_settings',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").run(JSON.stringify(value));this.audit('panel','settings_saved');return value;}
  autoSend(id:string){return !!this.db.prepare("SELECT 1 FROM direct_send d JOIN chats c ON c.id=d.chat WHERE c.id=? AND c.policy='draft_and_send'").get(id);}
  chat(id: string, name?: string | null) { this.db.prepare(`INSERT INTO chats(id,name) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET name=CASE WHEN excluded.name='' THEN chats.name ELSE excluded.name END`).run(id,name || ''); }
  allowed(id: string) { return !!this.db.prepare("SELECT 1 FROM chats WHERE id=? AND policy!='off'").get(id); }

@@ -14,6 +14,7 @@ WORKDIR /app
 RUN mkdir /data && chown node:node /data
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
+COPY --chown=node:node package.json ./package.json
 COPY --chown=node:node web ./web
 USER node
 EXPOSE 8787

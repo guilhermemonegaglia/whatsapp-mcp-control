@@ -3,9 +3,12 @@ import { dirname } from 'node:path';
 import { StartupError } from './errors.js';
 
 export function validatePanelPassword(password:string){
- if(password.length<16)throw new StartupError('PASSWORD_TOO_SHORT');
+ if(password.length<10)throw new StartupError('PASSWORD_TOO_SHORT');
  if(password.length>256)throw new StartupError('PASSWORD_TOO_LONG');
  if(password!==password.trim()||/[\r\n\0]/.test(password))throw new StartupError('PASSWORD_WHITESPACE');
+ if(!/\p{Ll}/u.test(password))throw new StartupError('PASSWORD_LOWERCASE');
+ if(!/\p{Lu}/u.test(password))throw new StartupError('PASSWORD_UPPERCASE');
+ if(!/[\p{P}\p{S}]/u.test(password))throw new StartupError('PASSWORD_SPECIAL');
 }
 export function savePanelPassword(path:string,password:string,confirmation:string){
  validatePanelPassword(password);

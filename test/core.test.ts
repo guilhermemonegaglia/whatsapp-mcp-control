@@ -95,4 +95,6 @@ test('MCP real por stdio: descoberta, schemas e chamada demo',async()=>{
  const chats=await client.callTool({name:'list_chats',arguments:{}});assert.deepEqual(chats.structuredContent?.items,[]);
  const bad=await client.callTool({name:'list_chats',arguments:{limit:101}});assert.equal(bad.isError,true);
  }finally{await client.close();}
+ const recorded=new Store(join(dir,'demo','store.db'));
+ try{const events=recorded.db.prepare("SELECT event FROM activity WHERE source='mcp'").all();assert.ok(events.some(e=>e.event==='connection_status'));assert.ok(events.some(e=>e.event==='list_chats'));}finally{recorded.close();}
 });
