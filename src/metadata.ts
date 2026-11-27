@@ -16,5 +16,5 @@ export async function syncMetadata(store:Store,source:MetadataSource) {
   for(const group of Object.values(groups))store.chat(group.id,group.subject);
   groups_ok=true;
  } catch { /* não confundir indisponibilidade com lista vazia */ }
- return {app_state_ok,groups_ok,chats_registered:Number(store.db.prepare('SELECT count(*) n FROM chats').get()!.n),coverage:'Metadados disponíveis; não garante lista completa de conversas individuais. Histórico desativado.'};
+ return {app_state_ok,groups_ok,chats_registered:Number(store.db.prepare('SELECT count(*) n FROM chats').get()!.n),coverage:'Metadados disponíveis; não garante lista completa de conversas individuais. Histórico automático separado, somente em conversas autorizadas e com cobertura parcial.'};
 }

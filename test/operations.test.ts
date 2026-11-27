@@ -47,7 +47,7 @@ test('encerramento libera pedido pendente e não aceita resposta tardia do proce
  const s=setup();const api=new Service(s,'real');let sequence=0;api.history.fetch=async()=>`session-${++sequence}`;
  ingestMessage(api,{key:{remoteJid:'chat',id:'anchor',fromMe:false},messageTimestamp:1000,message:{conversation:'Referência fictícia'}});
  const first=await api.history.request('chat',50);api.history.interrupt();assert.equal(api.history.status(String(first.id)).state,'interrupted');
- const next=await api.history.request('chat',50);assert.equal(next.state,'requested');
+ assert.equal((await api.history.request('chat',50)).state,'cooldown');s.db.prepare('UPDATE history_requests SET requested=requested-1800001').run();const next=await api.history.request('chat',50);assert.equal(next.state,'requested');
  api.history.receive('session-1',[{key:{remoteJid:'chat',id:'late'},message:{conversation:'Tardia'}}],true);assert.equal(api.history.status(String(next.id)).received,0);
  s.db.prepare('UPDATE history_requests SET expires=0 WHERE id=?').run(String(next.id));api.history.interrupt();assert.equal(api.history.status(String(next.id)).state,'timeout');s.close();
 });
@@ -90,12 +90,12 @@ test('histórico é explícito, correlacionado, parcial, deduplicado e respeita 
  api.history.fetch=async()=>`session-${++session}`;
  await assert.rejects(api.history.request('chat',10),/referência/);
  ingestMessage(api,{key:{remoteJid:'chat',id:'anchor',fromMe:true},messageTimestamp:1000,message:{conversation:'nova fictícia'}});
- const r=await api.history.request('chat',10);await assert.rejects(api.history.request('chat',10));
+ const r=await api.history.request('chat',10);assert.equal((await api.history.request('chat',10)).id,r.id);assert.equal(session,1);
  const old={key:{remoteJid:'chat',id:'old',fromMe:false},messageTimestamp:500,message:{conversation:'antiga fictícia'}};
  api.history.receive('errada',[old],true);assert.equal(api.history.status(String(r.id)).received,0);
  api.history.receive('session-1',[old,old,{...old,key:{remoteJid:'bloqueada',id:'x'}}],true);
  assert.equal(api.history.status(String(r.id)).state,'received_partial');assert.equal(s.db.prepare('SELECT count(*) n FROM messages').get()!.n,2);
- const another=await api.history.request('chat',10);s.policy('chat','off');api.history.receive('session-2',[old],true);assert.throws(()=>api.history.status(String(another.id)));
+ s.db.prepare('UPDATE history_requests SET requested=requested-1800001').run();const another=await api.history.request('chat',10);s.policy('chat','off');api.history.receive('session-2',[old],true);assert.throws(()=>api.history.status(String(another.id)));
  s.policy('chat','read_only');s.db.prepare('UPDATE history_requests SET expires=0 WHERE id=?').run(String(another.id));assert.equal(api.history.status(String(another.id)).state,'timeout');s.close();
 });
 

@@ -4,6 +4,8 @@
 !tsconfig.json
 !src/
 !src/**
+!scripts/
+!scripts/**
 !web/
 !web/**
 !Dockerfile

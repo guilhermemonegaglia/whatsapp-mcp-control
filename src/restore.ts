@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { Store } from './store.js';
 import { settingsSchema } from './panel-settings.js';
+import { newChatPolicySchema } from './chat-policy.js';
+import {sessionSchema,authKey} from './wa-session.js';
 
 export const MAX_BACKUP_BYTES=100*1024*1024;
 const manifestSchema=z.strictObject({id:z.string().uuid(),sha:z.string().regex(/^[a-f0-9]{64}$/),mode:z.enum(['demo','real']),created:z.number().int()});
@@ -24,8 +26,11 @@ export function validateBackup(file:string){
   if(db.prepare('PRAGMA integrity_check').all().some(r=>r.integrity_check!=='ok')||db.prepare('PRAGMA foreign_key_check').all().length)throw Error('Backup inconsistente.');
   const settings=db.prepare("SELECT value FROM metadata WHERE id='panel_settings'").get();
   if(settings)settingsSchema.parse(JSON.parse(String(settings.value)));
+  const futurePolicy=db.prepare("SELECT value FROM metadata WHERE id='new_chat_policy'").get();
+  if(futurePolicy)newChatPolicySchema.parse(JSON.parse(String(futurePolicy.value)));
+  const sessionRow=db.prepare("SELECT value FROM metadata WHERE id='wa_session'").get();const session=sessionRow?sessionSchema.parse(JSON.parse(String(sessionRow.value))):undefined;
   const count=(table:string)=>Number(db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n);
-  return {bytes:size,chats:count('chats'),messages:count('messages'),drafts:count('drafts'),session_saved:!!db.prepare("SELECT 1 FROM auth WHERE id='creds'").get(),version:5};
+  return {bytes:size,chats:count('chats'),messages:count('messages'),drafts:count('drafts'),session_saved:!!db.prepare('SELECT 1 FROM auth WHERE id=?').get(authKey(session?.active.namespace??'','creds')),version:5};
  }finally{db.close();}
 }
 export function restoreDirectory(dir:string){const target=join(dir,'restore');mkdirSync(target,{recursive:true,mode:0o700});return target;}

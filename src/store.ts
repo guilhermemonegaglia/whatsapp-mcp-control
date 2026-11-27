@@ -1,6 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { settingsSchema,defaultSettings } from './panel-settings.js';
+import { chatPolicySchema,newChatPolicySchema,type ChatPolicy } from './chat-policy.js';
+
+const eligibleChats="id NOT LIKE '%@broadcast' AND id NOT LIKE '%@newsletter'";
 export class Store {
  db: DatabaseSync;
  constructor(path: string) {
@@ -52,9 +55,39 @@ export class Store {
   this.db.prepare('DELETE FROM activity WHERE id <= (SELECT COALESCE(MAX(id),0)-10000 FROM activity)').run();
  }
  settings(){const row=this.db.prepare("SELECT value FROM metadata WHERE id='panel_settings'").get();return row?settingsSchema.parse(JSON.parse(String(row.value))):{...defaultSettings};}
- saveSettings(input:unknown){const value=settingsSchema.parse(input);this.db.prepare("INSERT INTO metadata VALUES('panel_settings',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").run(JSON.stringify(value));this.audit('panel','settings_saved');return value;}
+ saveSettings(input:unknown){const value=settingsSchema.parse(input);for(const key of ['language','history_sync_time'] as const)if(!Object.prototype.hasOwnProperty.call(input,key))Object.assign(value,{[key]:this.settings()[key]});this.db.prepare("INSERT INTO metadata VALUES('panel_settings',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").run(JSON.stringify(value));this.audit('panel','settings_saved');return value;}
  autoSend(id:string){return !!this.db.prepare("SELECT 1 FROM direct_send d JOIN chats c ON c.id=d.chat WHERE c.id=? AND c.policy='draft_and_send'").get(id);}
- chat(id: string, name?: string | null) { this.db.prepare(`INSERT INTO chats(id,name) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET name=CASE WHEN excluded.name='' THEN chats.name ELSE excluded.name END`).run(id,name || ''); }
+ newChatPolicy(){const row=this.db.prepare("SELECT value FROM metadata WHERE id='new_chat_policy'").get();return row?newChatPolicySchema.parse(JSON.parse(String(row.value))):{contacts:'off' as const,groups:'off' as const};}
+ bulkPolicyStatus(){const rows=this.db.prepare(`SELECT CASE WHEN id LIKE '%@g.us' THEN 'groups' ELSE 'contacts' END kind,count(*) total FROM chats WHERE ${eligibleChats} GROUP BY kind`).all();return {counts:{contacts:Number(rows.find(r=>r.kind==='contacts')?.total??0),groups:Number(rows.find(r=>r.kind==='groups')?.total??0)},future:this.newChatPolicy()};}
+ bulkPolicy(policy:ChatPolicy,includeGroups:boolean,includeFuture:boolean){
+  chatPolicySchema.parse(policy);const direct=policy==='auto_send';
+  const scope=`${eligibleChats}${includeGroups?'':" AND id NOT LIKE '%@g.us'"}`;
+  this.db.exec('BEGIN IMMEDIATE');try{
+   const result=this.db.prepare(`UPDATE chats SET policy=? WHERE ${scope}`).run(direct?'draft_and_send':policy);
+   this.db.prepare(`DELETE FROM direct_send WHERE chat IN (SELECT id FROM chats WHERE ${scope})`).run();
+   if(direct)this.db.prepare(`INSERT INTO direct_send(chat) SELECT id FROM chats WHERE ${scope}`).run();
+   if(policy!=='draft_and_send')this.db.prepare(`UPDATE drafts SET state='revoked',approval=NULL WHERE state IN ('draft','approved') AND chat IN (SELECT id FROM chats WHERE ${scope})`).run();
+   if(includeFuture){const future=this.newChatPolicy();future.contacts=policy;if(includeGroups)future.groups=policy;
+    this.db.prepare("INSERT INTO metadata VALUES('new_chat_policy',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").run(JSON.stringify(future));this.audit('panel','future_policy_changed',policy);
+   }
+   this.audit('panel','bulk_policy_changed',policy);const status=this.bulkPolicyStatus();this.db.exec('COMMIT');return {updated:Number(result.changes),...status};
+  }catch(error){this.db.exec('ROLLBACK');throw error;}
+ }
+ chat(id: string, name?: string | null) {
+  this.db.exec('SAVEPOINT register_chat');try{
+   const created=this.db.prepare('INSERT INTO chats(id,name) VALUES(?,?) ON CONFLICT(id) DO NOTHING').run(id,name||'').changes;
+   if(!created){if(name)this.db.prepare('UPDATE chats SET name=? WHERE id=?').run(name,id);}
+   else if(!id.toLowerCase().endsWith('@broadcast')&&!id.toLowerCase().endsWith('@newsletter')){
+    const defaults=this.newChatPolicy(),policy=id.toLowerCase().endsWith('@g.us')?defaults.groups:defaults.contacts;
+    if(policy!=='off'){
+     this.db.prepare('UPDATE chats SET policy=? WHERE id=?').run(policy==='auto_send'?'draft_and_send':policy,id);
+     if(policy==='auto_send')this.db.prepare('INSERT INTO direct_send(chat) VALUES(?)').run(id);
+     this.audit('server','policy_inherited',policy);
+    }
+   }
+   this.db.exec('RELEASE register_chat');
+  }catch(error){this.db.exec('ROLLBACK TO register_chat; RELEASE register_chat');throw error;}
+ }
  allowed(id: string) { return !!this.db.prepare("SELECT 1 FROM chats WHERE id=? AND policy!='off'").get(id); }
  operatorAliases() {
   return this.db.prepare(`SELECT c.id AS authorized_id,c.name AS authorized_name,

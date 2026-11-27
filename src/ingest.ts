@@ -1,5 +1,6 @@
 import { normalizeMessageContent, type WAMessage } from 'baileys';
 import { Service } from './service.js';
+import {rememberHistoryAnchor} from './history-anchor.js';
 
 // pushName identifica o participante em grupos, não a conversa.
 export function ingestMessage(service: Service, message: WAMessage) {
@@ -8,6 +9,7 @@ export function ingestMessage(service: Service, message: WAMessage) {
  service.store.chat(key.remoteJid);
  service.lastSync = new Date().toISOString();
  if (!service.store.allowed(key.remoteJid)) return service.store.hasAllowedCounterpart(key.remoteJid)?'blocked_linked_identity':'blocked_policy';
+ rememberHistoryAnchor(service.store,message);
  const content = normalizeMessageContent(message.message);
  const text = content?.conversation ?? content?.extendedTextMessage?.text;
  if (text) {

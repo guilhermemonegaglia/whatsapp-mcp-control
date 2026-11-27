@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { Store } from './store.js';
 import { Service } from './service.js';
 import { serve } from './mcp.js';
+import { startRemoteMcp } from './mcp-http.js';
 import { connect } from './whatsapp.js';
 import { StartupError,startupDiagnostic } from './errors.js';
 import { syncMetadata } from './metadata.js';
@@ -64,10 +65,27 @@ async function main(){
   cleanup();return;
  }
  if(command==='panel'||(command==='serve'&&process.env.WA_PANEL_ENABLED==='true')){
+  const remoteEnabled=z.enum(['true','false']).default('false').parse(process.env.WA_MCP_HTTP_ENABLED)==='true';
+  let remote:Awaited<ReturnType<typeof startRemoteMcp>>|undefined;
+  if(remoteEnabled){
+   const remoteDir=resolve(config.WA_DATA_DIR,'remote');mkdirSync(remoteDir,{recursive:true,mode:0o700});
+   remote=await startRemoteMcp(service,{
+    host:z.enum(['127.0.0.1','0.0.0.0']).default('127.0.0.1').parse(process.env.WA_MCP_HOST),
+    port:z.coerce.number().int().min(1).max(65535).default(8791).parse(process.env.WA_MCP_PORT),
+    publicOrigin:z.string().url().parse(process.env.WA_MCP_PUBLIC_ORIGIN),
+    behindTlsProxy:z.enum(['true','false']).default('false').parse(process.env.WA_MCP_BEHIND_TLS_PROXY)==='true',
+    password:loadPanelPassword(resolve(process.env.WA_MCP_PASSWORD_FILE??process.env.WA_PANEL_PASSWORD_FILE??'./secrets/panel-password.txt')),
+    authFile:join(remoteDir,'oauth.db'),
+    redirectUris:process.env.WA_MCP_REDIRECT_URIS?z.array(z.string().url()).min(1).max(10).parse(JSON.parse(process.env.WA_MCP_REDIRECT_URIS)):['https://chatgpt.com/connector_platform_oauth_redirect']
+   });
+   if(restored)remote.oauth.revokeAll();
+   stop=()=>remote?.close();
+  }
   const host=z.enum(['127.0.0.1','::1','0.0.0.0']).parse(process.env.WA_PANEL_HOST??'127.0.0.1');
   const port=z.coerce.number().int().min(1).max(65535).parse(process.env.WA_PANEL_PORT??'8787');
-  const panel=await startPanel(service,{host,port,origin:process.env.WA_PANEL_ORIGIN??`http://127.0.0.1:${port}`,password:loadPanelPassword(resolve(process.env.WA_PANEL_PASSWORD_FILE??'./secrets/panel-password.txt')),mcpStdio:command==='serve',dataDir:dir});
-  stop=()=>panel.close();process.stderr.write(JSON.stringify({event:'panel_ready',mode:config.WA_MODE})+'\n');
+  const allowLan=z.enum(['true','false']).default('false').parse(process.env.WA_PANEL_ALLOW_LAN)==='true';
+  const panel=await startPanel(service,{host,port,origin:process.env.WA_PANEL_ORIGIN??`http://127.0.0.1:${port}`,password:loadPanelPassword(resolve(process.env.WA_PANEL_PASSWORD_FILE??'./secrets/panel-password.txt')),mcpStdio:command==='serve',dataDir:dir,allowLan,remote});
+  stop=()=>{remote?.close();panel.close();};process.stderr.write(JSON.stringify({event:'panel_ready',mode:config.WA_MODE,mcp_remote:!!remote})+'\n');
   if(command==='serve'){const server=await serve(service);server.server.onclose=()=>process.exit(0);}
   return;
  }
@@ -78,7 +96,9 @@ async function main(){
   }
   if(command==='history'){
    const chat=z.string().min(1).max(200).parse(process.argv[3]);const count=z.coerce.number().int().min(1).max(100).parse(process.argv[4]??'50');
-   const result=await service.history.request(chat,count);const id=String(result.id);
+   const result=await service.history.request(chat,count);
+   if(result.state==='cooldown'){process.stderr.write(JSON.stringify({event:'history_cooldown',...result})+'\n');process.exit(0);}
+   const id=String(result.id);
    const print=()=>{const status=service.history.status(id);process.stderr.write(JSON.stringify({event:'history_result',id,state:status.state,received:status.received,coverage:status.coverage})+'\n');return status;};
    print();
    process.stderr.write('Pedido enviado. Aguarde até 60 segundos SEM pressionar Ctrl+C. O comando encerra sozinho e mostra o resultado final.\n');

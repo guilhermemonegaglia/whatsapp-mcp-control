@@ -3,29 +3,55 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync,writeFileSync,unlinkSync,rmdirSync } from 'node:fs';
+import { mkdtempSync,writeFileSync,unlinkSync,rmdirSync,readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.js';
 import { Service,schemas } from '../src/service.js';
 import { startPanel,type PanelConnection } from '../src/panel.js';
+import { panelOrigin } from '../src/panel-network.js';
+import {WhatsAppSession} from '../src/wa-session.js';
+import {auth as waAuth} from '../src/auth.js';
+import {validateBackup} from '../src/restore.js';
 
 const password='Fixture-password-at-least-ten!';
-async function fixture(dataDir?:string){
+async function fixture(dataDir?:string,network?:{origin:string;allowLan:boolean},bootstrap=false){
+ const origin=network?.origin??'http://127.0.0.1:8787',host=new URL(origin).host;
  const store=new Store(':memory:');store.chat('fixture','<script>nome não confiável</script>');store.chat('blocked','Bloqueado');store.policy('fixture','draft_and_send');
- const api=new Service(store,'demo');let starts=0;
- const connection:PanelConnection={start(){starts++;},stop(){},qr:()=> 'QR-FICTICIO-SEM-CONTA',sync:async()=>({mode:'demo'})};
- const panel=await startPanel(api,{host:'127.0.0.1',port:0,origin:'http://127.0.0.1:8787',password,dataDir},connection);
+ const api=new Service(store,bootstrap?'real':'demo');let starts=0;
+ if(bootstrap){const credentials=waAuth(store);credentials.state.creds.me={id:'15550001111:1@s.whatsapp.net',name:'Conta fictícia'};credentials.save();}
+ const connection:PanelConnection={start(){starts++;},stop(){},qr:()=> 'QR-FICTICIO-SEM-CONTA',sync:async()=>({mode:'demo'}),...(bootstrap?{bootstrap(backup:string){new WhatsAppSession(store).prepare(backup);},rollback(){new WhatsAppSession(store).rollback();}}:{})};
+ const panel=await startPanel(api,{host:'127.0.0.1',port:0,origin,password,dataDir,allowLan:network?.allowLan},connection);
  const port=(panel.server.address() as AddressInfo).port;
  const http=(path:string,options:{method?:string;data?:unknown;raw?:Buffer;cookie?:string;csrf?:string;origin?:string;host?:string}={})=>new Promise<{status:number;headers:import('node:http').IncomingHttpHeaders;text:string;buffer:Buffer;json:any}>((resolve,reject)=>{
   const data=options.raw??(options.data===undefined?undefined:JSON.stringify(options.data));
-  const req=request({host:'127.0.0.1',port,path,method:options.method??(data===undefined?'GET':'POST'),headers:{Host:options.host??'127.0.0.1:8787',Origin:options.origin??'http://127.0.0.1:8787',...(data===undefined?{}:{'Content-Type':options.raw?'application/octet-stream':'application/json'}),...(options.cookie?{Cookie:options.cookie}:{}),...(options.csrf?{'X-CSRF-Token':options.csrf}:{})}},res=>{
+  const req=request({host:'127.0.0.1',port,path,method:options.method??(data===undefined?'GET':'POST'),headers:{Host:options.host??host,Origin:options.origin??origin,...(data===undefined?{}:{'Content-Type':options.raw?'application/octet-stream':'application/json'}),...(options.cookie?{Cookie:options.cookie}:{}),...(options.csrf?{'X-CSRF-Token':options.csrf}:{})}},res=>{
    const chunks:Buffer[]=[];res.on('data',c=>chunks.push(c));res.on('end',()=>{const buffer=Buffer.concat(chunks),text=buffer.toString();let json;try{json=JSON.parse(text);}catch{}resolve({status:res.statusCode!,headers:res.headers,text,buffer,json});});
   });req.on('error',reject);req.end(data);
  });
  const login=async()=>{const result=await http('/api/login',{data:{password}});assert.equal(result.status,200);return {cookie:result.headers['set-cookie']![0].split(';')[0],csrf:result.json.csrf};};
  return {store,api,panel,http,login,starts:()=>starts,close(){panel.close();store.close();}};
 }
+
+test('painel: carga inicial exige operador, backup consistente e confirmação; retorno preserva dados',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'wa-bootstrap-panel-')),f=await fixture(dir,undefined,true);try{
+  const previous=String(f.store.db.prepare("SELECT value FROM auth WHERE id='creds'").get()!.value);
+  assert.equal((await f.http('/api/history/bootstrap')).status,401);
+  assert.equal((await f.http('/api/history/bootstrap',{data:{confirmation:'SINCRONIZAR 200'}})).status,401);
+  const auth=await f.login();assert.equal((await f.http('/api/history/bootstrap',auth)).json.available,true);
+  assert.equal((await f.http('/api/history/bootstrap',{cookie:auth.cookie,data:{confirmation:'SINCRONIZAR 200'}})).status,403);
+  assert.equal((await f.http('/api/history/bootstrap',{...auth,origin:'http://evil.test',data:{confirmation:'SINCRONIZAR 200'}})).status,403);
+  assert.equal((await f.http('/api/history/bootstrap',{...auth,data:{confirmation:'x'}})).status,400);
+  const prepared=await f.http('/api/history/bootstrap',{...auth,data:{confirmation:'SINCRONIZAR 200'}});assert.equal(prepared.status,200);assert.equal(prepared.json.pending,true);
+  const backups=readdirSync(join(dir,'restore')).filter(name=>name.startsWith('before-history-'));assert.equal(backups.length,1);assert.equal(validateBackup(join(dir,'restore',backups[0])).session_saved,true);
+  assert.equal((await f.http('/api/history/bootstrap',{...auth,data:{confirmation:'SINCRONIZAR 200'}})).status,409);
+  assert.equal((await f.http('/api/history/rollback',{cookie:auth.cookie,data:{confirmation:'RESTAURAR SESSAO'}})).status,403);
+  assert.equal((await f.http('/api/history/rollback',{...auth,data:{confirmation:'RESTAURAR SESSAO'}})).status,200);
+  assert.equal(new WhatsAppSession(f.store).current().namespace,'');assert.equal(String(f.store.db.prepare("SELECT value FROM auth WHERE id='creds'").get()!.value),previous);assert.equal(f.store.allowed('fixture'),true);assert.equal(f.store.allowed('blocked'),false);
+  assert.equal(Object.keys(schemas).some(name=>/bootstrap|rollback|pair/.test(name)),false);
+  const chats=await f.http('/api/chats',auth);assert.equal(chats.json.items.find((row:any)=>row.id==='fixture').history.target,200);assert.equal(chats.json.items.find((row:any)=>row.id==='blocked').history,null);
+ }finally{f.close();}
+});
 
 test('painel: autenticação, origem, CSRF, QR protegido, logout e limites',async()=>{
  const f=await fixture();try{
@@ -79,13 +105,35 @@ test('painel: aplica os mesmos requisitos da senha ao iniciar',async()=>{
  }finally{store.close();}
 });
 
+test('rede local: exige habilitação explícita e aceita apenas IPv4 privado ou loopback',()=>{
+ for(const origin of ['http://10.0.0.1:8790','http://172.16.0.1:8790','http://172.31.255.254:8790','http://192.168.1.10:8790']){
+  assert.throws(()=>panelOrigin(origin));assert.equal(panelOrigin(origin,true).origin,origin);
+ }
+ for(const origin of ['http://8.8.8.8:8790','http://0.0.0.0:8790','http://172.15.0.1:8790','http://172.32.0.1:8790','http://169.254.1.2:8790','http://example.com:8790','http://192.168.1.10.evil.test:8790','http://user:secret@192.168.1.10:8790','http://192.168.1.10:8790/','http://192.168.1.10:8790?x=1'])assert.throws(()=>panelOrigin(origin,true));
+ assert.equal(panelOrigin('http://127.0.0.1:8790').hostname,'127.0.0.1');
+});
+
+test('rede local: login no Origin configurado, sem relaxar Host, Origin, sessão ou CSRF',async()=>{
+ const f=await fixture(undefined,{origin:'http://192.168.1.10:8790',allowLan:true});
+ try{
+  assert.equal((await f.http('/')).status,200);assert.equal((await f.http('/api/status')).status,401);
+  assert.equal((await f.http('/',{host:'192.168.1.11:8790'})).status,403);
+  assert.equal((await f.http('/api/login',{origin:'http://192.168.1.11:8790',data:{password}})).status,403);
+  assert.equal((await f.http('/api/login',{origin:'http://evil.test',data:{password}})).status,403);
+  const auth=await f.login();assert.equal((await f.http('/api/status',auth)).status,200);
+  assert.equal((await f.http('/api/settings',{cookie:auth.cookie,data:{timezone:'UTC',draft_ttl_seconds:900,page_limit:50}})).status,403);
+  assert.equal((await f.http('/api/logout',{...auth,data:{}})).status,200);
+ }finally{f.close();}
+});
+
 test('painel avançado: preferências validadas, filtros, atividade privada e revogação de sessão',async()=>{
  const f=await fixture();try{
   for(const path of ['/api/overview','/api/settings','/api/system','/api/sessions','/api/activity'])assert.equal((await f.http(path)).status,401);
   const auth=await f.login(),other=await f.login();
-  const prefs={timezone:'UTC',draft_ttl_seconds:120,page_limit:1};
+  const prefs={language:'pt-BR',timezone:'UTC',history_sync_time:'04:15',draft_ttl_seconds:120,page_limit:1};
   assert.equal((await f.http('/api/settings',{cookie:auth.cookie,data:prefs})).status,403);
   assert.equal((await f.http('/api/settings',{...auth,data:{...prefs,page_limit:101}})).status,400);
+  assert.equal((await f.http('/api/settings',{...auth,data:{...prefs,history_sync_time:'24:00'}})).status,400);
   assert.equal((await f.http('/api/settings',{...auth,data:{...prefs,unexpected:true}})).status,400);
   assert.deepEqual((await f.http('/api/settings',{...auth,data:prefs})).json,prefs);
   assert.deepEqual(f.store.settings(),prefs);
@@ -161,5 +209,38 @@ test('importação HTTP: autenticação, vínculo à sessão, confirmação, can
   const again=await f.http('/api/backup/import',{...auth,raw:exported.buffer});
   assert.equal((await f.http('/api/backup/discard',{...other,data:{import_id:again.json.import_id}})).status,404);
   assert.equal((await f.http('/api/backup/discard',{...auth,data:{import_id:again.json.import_id}})).status,200);
+ }finally{f.close();}
+});
+
+test('painel: aplicação em lote exige operador, CSRF, Origin, schema e confirmação',async()=>{
+ const f=await fixture();try{
+  for(let i=0;i<60;i++)f.store.chat('bulk-'+i,'Fictício');f.store.chat('fixture@g.us','Grupo fictício');
+  const input={policy:'auto_send',include_groups:false,include_future:true,confirmation:'APLICAR_A_TODAS'};
+  assert.equal((await f.http('/api/policy/bulk')).status,401);
+  assert.equal((await f.http('/api/policy/bulk',{data:input})).status,401);
+  const auth=await f.login();assert.equal((await f.http('/api/policy/bulk',auth)).json.counts.contacts,62);
+  assert.equal((await f.http('/api/policy/bulk',{cookie:auth.cookie,data:input})).status,403);
+  assert.equal((await f.http('/api/policy/bulk',{...auth,origin:'http://evil.test',data:input})).status,403);
+  assert.equal((await f.http('/api/policy/bulk',{...auth,data:{...input,confirmation:'outro'}})).status,400);
+  assert.equal((await f.http('/api/policy/bulk',{...auth,data:{...input,search:'alguma'}})).status,400);
+  assert.equal(f.store.allowed('blocked'),false);
+  const result=await f.http('/api/policy/bulk',{...auth,data:input});assert.equal(result.status,200);assert.equal(result.json.updated,62);assert.equal(f.store.autoSend('bulk-59'),true);assert.equal(f.store.autoSend('fixture@g.us'),false);
+  f.store.chat('novo');assert.equal(f.store.autoSend('novo'),true);f.store.policy('novo','off');f.store.chat('novo','Atualizado');assert.equal(f.store.allowed('novo'),false);
+  assert.ok(!Object.keys(schemas).some(name=>name.includes('policy')));
+ }finally{f.close();}
+});
+
+test('painel: idioma exige login/Origin/CSRF, aceita português e inglês e preserva outras preferências',async()=>{
+ const f=await fixture();try{
+  assert.equal((await f.http('/api/settings/language',{data:{language:'en'}})).status,401);
+  const auth=await f.login();f.store.saveSettings({timezone:'UTC',draft_ttl_seconds:300,page_limit:17});
+  assert.equal((await f.http('/api/settings/language',{cookie:auth.cookie,data:{language:'en'}})).status,403);
+  assert.equal((await f.http('/api/settings/language',{...auth,origin:'http://evil.test',data:{language:'en'}})).status,403);
+  assert.equal((await f.http('/api/settings/language',{...auth,data:{language:'fr'}})).status,400);
+  assert.equal((await f.http('/api/settings/language',{...auth,data:{language:'en',page_limit:100}})).status,400);
+  const english=await f.http('/api/settings/language',{...auth,data:{language:'en'}});assert.deepEqual(english.json,{language:'en',timezone:'UTC',history_sync_time:'03:00',draft_ttl_seconds:300,page_limit:17});
+  assert.equal((await f.http('/api/settings',auth)).json.language,'en');
+  assert.equal((await f.http('/api/settings/language',{...auth,data:{language:'pt-BR'}})).json.language,'pt-BR');
+  assert.equal((await f.http('/i18n.js')).headers['content-type'],'text/javascript; charset=utf-8');
  }finally{f.close();}
 });

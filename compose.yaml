@@ -4,14 +4,22 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8787:8787"
+      - "${WA_PANEL_BIND_IP:-127.0.0.1}:${WA_PANEL_BIND_PORT:-8787}:${WA_PANEL_BIND_PORT:-8787}"
+      # Somente loopback do homelab: o Cloudflare Tunnel encaminha para esta porta.
+      - "127.0.0.1:${WA_MCP_BIND_PORT:-8791}:${WA_MCP_BIND_PORT:-8791}"
     environment:
       WA_MODE: ${WA_MODE:-demo}
       WA_DATA_DIR: /data
       WA_PANEL_HOST: 0.0.0.0
-      WA_PANEL_PORT: "8787"
-      WA_PANEL_ORIGIN: http://127.0.0.1:8787
+      WA_PANEL_PORT: ${WA_PANEL_BIND_PORT:-8787}
+      WA_PANEL_ORIGIN: ${WA_PANEL_ORIGIN:-http://127.0.0.1:${WA_PANEL_BIND_PORT:-8787}}
+      WA_PANEL_ALLOW_LAN: ${WA_PANEL_ALLOW_LAN:-false}
       WA_PANEL_PASSWORD_FILE: /run/secrets/panel_password
+      WA_MCP_HTTP_ENABLED: ${WA_MCP_HTTP_ENABLED:-false}
+      WA_MCP_HOST: 0.0.0.0
+      WA_MCP_PORT: ${WA_MCP_BIND_PORT:-8791}
+      WA_MCP_PUBLIC_ORIGIN: ${WA_MCP_PUBLIC_ORIGIN:-https://mcp.example.com}
+      WA_MCP_BEHIND_TLS_PROXY: ${WA_MCP_BEHIND_TLS_PROXY:-false}
     volumes:
       - whatsapp_data:/data
     secrets:
@@ -25,7 +33,7 @@ services:
       - no-new-privileges:true
     stop_grace_period: 20s
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "require('node:http').get({host:'127.0.0.1',port:process.env.WA_PANEL_PORT,path:'/',headers:{Host:new URL(process.env.WA_PANEL_ORIGIN).host}},r=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -13,22 +13,33 @@ import { connect } from './whatsapp.js';
 import { syncMetadata,type MetadataSource } from './metadata.js';
 import { StartupError } from './errors.js';
 import { validatePanelPassword } from './panel-password.js';
+import { panelOrigin } from './panel-network.js';
+import { bulkPolicySchema } from './chat-policy.js';
+import type { startRemoteMcp } from './mcp-http.js';
 import { MAX_BACKUP_BYTES,validateBackup,restoreDirectory,pendingRestore,queueRestore,cancelRestore } from './restore.js';
+import {WhatsAppSession} from './wa-session.js';
 
 export interface PanelConnection {
  start(pair:boolean):void; stop():void; qr():string|undefined;
  sync():Promise<unknown>;
+ bootstrap?(backup:string):void;rollback?():void;
 }
-export function panelConnection(service:Service):PanelConnection {
- let stop:(()=>void)|undefined,source:MetadataSource|undefined,qrValue:string|undefined,qrTime=0,syncing=false;
- return {
-  start(pair){
+export function panelConnection(service:Service,connector=connect):PanelConnection {
+ let stop:(()=>void)|undefined,source:MetadataSource|undefined,qrValue:string|undefined,qrTime=0,syncing=false,watch:NodeJS.Timeout|undefined;
+ const sessions=new WhatsAppSession(service.store);
+ const shutdown=()=>{clearInterval(watch);stop?.();stop=undefined;source=undefined;qrValue=undefined;};
+ const start=(pair:boolean)=>{
    if(service.mode==='demo')return;
    if(['open','connecting'].includes(service.state))throw Error('Conexão já ativa');
-   stop?.();source=undefined;qrValue=undefined;
-   stop=connect(service,pair,state=>{if(['open','close','closed','logged_out','retries_exhausted'].includes(state)){qrValue=undefined;source=undefined;}},undefined,value=>{qrValue=value;qrTime=Date.now();},current=>{source=current;});
-  },
-  stop(){stop?.();stop=undefined;source=undefined;qrValue=undefined;},
+   shutdown();
+   try{stop=connector(service,pair,state=>{if(['open','close','closed','logged_out','retries_exhausted','account_mismatch'].includes(state)){qrValue=undefined;source=undefined;}},undefined,value=>{qrValue=value;qrTime=Date.now();},current=>{source=current;});}
+   finally{if(sessions.state().pending){watch=setInterval(()=>{if(sessions.expired()){shutdown();sessions.rollback();service.history.interrupt();try{start(false);}catch{service.state='pairing_required';}}},5000);watch.unref();}}
+ };
+ const idle=()=>{if(service.store.db.prepare("SELECT 1 FROM drafts WHERE state='processing'").get())throw Error('Aguarde o envio em processamento antes de trocar o vínculo.');};
+ return {
+  start,stop:shutdown,
+  bootstrap(backup){idle();if(sessions.state().pending)throw Error('Já existe um pareamento pendente.');sessions.prepare(backup);shutdown();service.history.interrupt();start(true);},
+  rollback(){idle();if(!sessions.status().can_rollback)throw Error('Não existe sessão anterior para restaurar.');shutdown();service.history.interrupt();sessions.rollback();start(false);},
   qr(){return Date.now()-qrTime<45000?qrValue:undefined;},
   async sync(){
    if(service.mode==='demo')return {mode:'demo',coverage:'Somente contatos fictícios.'};
@@ -41,10 +52,11 @@ export function panelConnection(service:Service):PanelConnection {
   }
  };
 }
-type Config={host:string;port:number;origin:string;password:string;mcpStdio?:boolean;dataDir?:string};
+type Config={host:string;port:number;origin:string;password:string;mcpStdio?:boolean;dataDir?:string;allowLan?:boolean;remote?:Awaited<ReturnType<typeof startRemoteMcp>>};
 type Session={id:string;csrf:string;created:number;expires:number};
 class HttpError extends Error {constructor(public status:number,message:string){super(message);}}
-const assetNames={'/':'index.html','/app.js':'app.js','/style.css':'style.css'} as const;
+// Mantém a URL antiga dos atalhos do ZimaOS, servindo o mesmo PNG atualizado.
+const assetNames={'/':'index.html','/app.js':'app.js','/i18n.js':'i18n.js','/style.css':'style.css','/icon.png':'icon.png','/icon.svg':'icon.png'} as const;
 const key=(s:string)=>createHash('sha256').update(s).digest('hex');
 async function body(req:IncomingMessage):Promise<unknown>{
  if(req.headers['content-type']?.split(';')[0]!=='application/json')throw new HttpError(415,'Use JSON.');
@@ -56,13 +68,12 @@ async function body(req:IncomingMessage):Promise<unknown>{
  });
 }
 export async function startPanel(service:Service,config:Config,connection=panelConnection(service)){
- const origin=new URL(config.origin);
- if(origin.origin!==config.origin||origin.protocol!=='http:'||!['127.0.0.1','localhost','[::1]'].includes(origin.hostname))throw Error('Painel desta etapa exige Origin HTTP local.');
+ const origin=panelOrigin(config.origin,config.allowLan);
  if(!['127.0.0.1','::1','0.0.0.0'].includes(config.host))throw Error('Bind inválido.');
  validatePanelPassword(config.password);
  const salt=randomBytes(32),passwordHash=scryptSync(config.password,salt,32);
  const sessions=new Map<string,Session>();
- const started=Date.now();let exporting=false;
+ const started=Date.now();let exporting=false,bootstrapping=false;
  let uploading=false;
  const uploads=new Map<string,{file:string;session:string;expires:number}>();
  const discardUpload=async(id:string)=>{const item=uploads.get(id);if(item){uploads.delete(id);await unlink(item.file).catch(()=>{});}};
@@ -87,7 +98,7 @@ export async function startPanel(service:Service,config:Config,connection=panelC
   const path=(req.url??'').split('?')[0];
   if(req.method==='GET'&&path in assetNames){
    const name=assetNames[path as keyof typeof assetNames];const data=readFileSync(new URL(`../web/${name}`,import.meta.url));
-   res.writeHead(200,{'Content-Type':name.endsWith('.js')?'text/javascript; charset=utf-8':name.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8'});res.end(data);return;
+   res.writeHead(200,{'Content-Type':name.endsWith('.js')?'text/javascript; charset=utf-8':name.endsWith('.css')?'text/css; charset=utf-8':name.endsWith('.png')?'image/png':'text/html; charset=utf-8'});res.end(data);return;
   }
   if(req.method==='POST'&&req.headers.origin!==origin.origin)throw new HttpError(403,'Origem inválida.');
   if(req.method==='POST'&&path==='/api/login'){
@@ -117,7 +128,10 @@ export async function startPanel(service:Service,config:Config,connection=panelC
     database_bytes:Number(db.prepare('PRAGMA page_count').get()!.page_count)*Number(db.prepare('PRAGMA page_size').get()!.page_size),
     migrations:db.prepare('SELECT version FROM migrations ORDER BY version').all().map(r=>r.version),
     session_saved:!!db.prepare("SELECT 1 FROM auth WHERE id='creds'").get(),
-    mcp_stdio:config.mcpStdio??false,mcp_remote:false,panel_origin:config.origin,counts:counts()});return;
+    mcp_stdio:config.mcpStdio??false,mcp_remote:!!config.remote,panel_origin:config.origin,counts:counts()});return;
+  }
+  if(req.method==='GET'&&path==='/api/remote'){
+   json(res,200,{enabled:!!config.remote,url:config.remote?.url??null,items:config.remote?.oauth.connections()??[]});return;
   }
   if(req.method==='GET'&&path==='/api/sessions'){
    json(res,200,{items:[...sessions.values()].filter(s=>s.expires>Date.now()).map(s=>({id:s.id,created:s.created,expires:s.expires,current:s.id===session.id}))});return;
@@ -130,6 +144,10 @@ export async function startPanel(service:Service,config:Config,connection=panelC
    json(res,200,{items:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null});return;
   }
   if(req.method==='GET'&&path==='/api/status'){json(res,200,{...service.call('connection_status',{}),qr_available:!!connection.qr()});return;}
+  if(req.method==='GET'&&path==='/api/history/bootstrap'){
+   const counts=service.store.db.prepare("SELECT count(*) authorized,COALESCE(sum(CASE WHEN (SELECT count(*) FROM messages m WHERE m.chat=c.id AND m.deleted=0)>=200 THEN 1 ELSE 0 END),0) ready FROM chats c WHERE policy!='off'").get();
+   json(res,200,{...new WhatsAppSession(service.store).status(),available:service.mode==='real'&&!!config.dataDir&&!!connection.bootstrap,counts});return;
+  }
   if(req.method==='GET'&&path==='/api/qr'){
    const qr=connection.qr();if(!qr)throw new HttpError(404,'Nenhum QR ativo.');
    const png=await QRCode.toBuffer(qr,{type:'png',width:320,margin:4});res.writeHead(200,{'Content-Type':'image/png'});res.end(png);return;
@@ -141,12 +159,21 @@ export async function startPanel(service:Service,config:Config,connection=panelC
    const kind=z.enum(['all','group','contact']).parse(query.get('kind')??'all');
    const rows=service.store.db.prepare(`SELECT * FROM (SELECT id,name,CASE WHEN id LIKE '%@g.us' THEN 'group' ELSE 'contact' END AS kind,CASE WHEN EXISTS(SELECT 1 FROM direct_send d WHERE d.chat=chats.id) THEN 'auto_send' ELSE policy END AS policy FROM chats)
     WHERE id>? AND (instr(lower(name),lower(?))>0 OR instr(id,?)>0) AND (?='all' OR policy=?) AND (?='all' OR kind=?) ORDER BY id LIMIT 51`).all(cursor,search,search,policy,policy,kind,kind);
-   json(res,200,{items:rows.slice(0,50),next_cursor:rows.length>50?rows[49].id:null});return;
+   json(res,200,{items:rows.slice(0,50).map(row=>({...row,history:row.policy==='off'?null:service.history.coverage(String(row.id))})),next_cursor:rows.length>50?rows[49].id:null});return;
   }
+  if(req.method==='GET'&&path==='/api/policy/bulk'){json(res,200,service.store.bulkPolicyStatus());return;}
   if(req.method==='GET'&&path==='/api/drafts'){
    const rows=service.store.db.prepare("SELECT d.id,d.chat,c.name,d.text,d.created,d.expires,d.state FROM drafts d JOIN chats c ON c.id=d.chat WHERE c.policy!='off' ORDER BY d.created DESC,d.id DESC LIMIT 100").all();json(res,200,{items:rows});return;
   }
   if(req.method==='POST'){
+   if(bootstrapping&&['/api/connect','/api/sync','/api/backup','/api/backup/import','/api/backup/restore','/api/backup/cancel','/api/history/rollback'].includes(path))throw new HttpError(409,'Aguarde a preparação do pareamento terminar.');
+   if(path==='/api/remote/revoke'){
+    const input=z.strictObject({id:z.string().uuid()}).parse(await body(req));config.remote?.oauth.revoke(input.id);service.store.audit('panel','remote_revoked');json(res,200,{ok:true});return;
+   }
+   if(path==='/api/settings/language'){
+    const a=z.strictObject({language:z.enum(['pt-BR','en'])}).parse(await body(req));
+    json(res,200,service.store.saveSettings({...service.store.settings(),language:a.language}));return;
+   }
    if(path==='/api/backup/import'){
     if(!config.dataDir)throw new HttpError(409,'Importação indisponível nesta instância.');
     if(pendingRestore(config.dataDir))throw new HttpError(409,'Há uma importação confirmada. Reinicie o serviço ou cancele-a.');
@@ -213,6 +240,9 @@ export async function startPanel(service:Service,config:Config,connection=panelC
    if(path==='/api/policy'){
     const a=z.strictObject({chat_id:z.string().min(1).max(200),policy:z.enum(['off','read_only','draft_and_send','auto_send'])}).parse(await body(req));service.store.policy(a.chat_id,a.policy);json(res,200,{ok:true});return;
    }
+   if(path==='/api/policy/bulk'){
+    const a=bulkPolicySchema.parse(await body(req));json(res,200,service.store.bulkPolicy(a.policy,a.include_groups,a.include_future));return;
+   }
    if(['/api/drafts/approve','/api/drafts/revoke','/api/drafts/send'].includes(path)){
     const a=z.strictObject({draft_id:z.string().uuid(),confirmation:z.string().uuid()}).parse(await body(req));if(a.draft_id!==a.confirmation)throw new HttpError(400,'Confirmação inválida.');
     service.drafts.status(a.draft_id);
@@ -221,7 +251,21 @@ export async function startPanel(service:Service,config:Config,connection=panelC
     else {json(res,200,await service.drafts.send(a.draft_id));return;}
     json(res,200,service.drafts.status(a.draft_id));return;
    }
-   if(path==='/api/connect'){connection.start(true);service.store.audit('panel','connection_requested');json(res,200,{ok:true});return;}
+    if(path==='/api/history/bootstrap'){
+     z.strictObject({confirmation:z.literal('SINCRONIZAR 200')}).parse(await body(req));
+     if(service.mode!=='real'||!config.dataDir||!connection.bootstrap)throw new HttpError(409,'Sincronização inicial indisponível nesta instância.');
+     if(bootstrapping||exporting||uploading||pendingRestore(config.dataDir)||new WhatsAppSession(service.store).status().pending)throw new HttpError(409,'Aguarde ou encerre a operação pendente antes de iniciar outro pareamento.');
+     bootstrapping=true;const filename=`before-history-${randomUUID()}.db`,file=join(restoreDirectory(config.dataDir),filename);
+     try{const fd=await open(file,'wx',0o600);await fd.close();await backup(service.store.db,file);await chmod(file,0o600);validateBackup(file);connection.bootstrap(filename);json(res,200,{ok:true,...new WhatsAppSession(service.store).status()});}
+     finally{bootstrapping=false;}
+     return;
+    }
+    if(path==='/api/history/rollback'){
+     z.strictObject({confirmation:z.literal('RESTAURAR SESSAO')}).parse(await body(req));
+     if(bootstrapping||!connection.rollback)throw new HttpError(409,'Restauração de vínculo indisponível.');
+     connection.rollback();json(res,200,{ok:true,...new WhatsAppSession(service.store).status()});return;
+    }
+    if(path==='/api/connect'){connection.start(true);service.store.audit('panel','connection_requested');json(res,200,{ok:true});return;}
    if(path==='/api/sync'){const result=await connection.sync();service.store.db.prepare("INSERT INTO metadata VALUES('last_metadata_sync',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").run(new Date().toISOString());service.store.audit('panel','metadata_sync');json(res,200,result);return;}
   }
   throw new HttpError(404,'Página não encontrada.');
