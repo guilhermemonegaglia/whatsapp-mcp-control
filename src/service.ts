@@ -34,7 +34,6 @@ export class Service {
   if(tool==='get_history_status')return {mode:this.mode,...this.history.status(schemas.get_history_status.parse(input).request_id)};
   if(tool==='read_messages'||tool==='search_messages'){
    const a=schemas[tool].parse(input);
-   this.call(tool,input); // Validate scope/cursor before any network side effect.
    // Resolve the exact chat first. Discovery, global searches and pagination stay local.
    if(a.chat_id&&!a.cursor){const sync=await this.history.refresh(a.chat_id);const result=this.call(tool,input);return {...result,history:{...this.history.coverage(a.chat_id),sync}};}
   }
@@ -50,8 +49,8 @@ export class Service {
   const messages=tool==='read_messages'||tool==='search_messages';
   let after=messages?'~':''; if(a.cursor){try {const c=JSON.parse(Buffer.from(a.cursor,'base64url').toString());if(c.scope!==scope||typeof c.id!=='string')throw Error();after=c.id;}catch{throw Error('Cursor inválido');}}
   let rows:Record<string,unknown>[];
-  if(tool==='list_chats'||tool==='search_contacts') rows=this.store.db.prepare(`SELECT id,name,policy,EXISTS(SELECT 1 FROM direct_send d WHERE d.chat=chats.id) AS auto_send FROM chats WHERE policy!='off' AND id>? AND instr(lower(name),lower(?))>0 ORDER BY id LIMIT ?`).all(after,a.query??'',a.limit+1);
-  else rows=this.store.db.prepare(`SELECT m.id,m.chat AS chat_id,m.provider_id,m.sender,m.time AS timestamp_ms,m.text,printf('%016d',m.time)||m.id AS page_key FROM messages m JOIN chats c ON c.id=m.chat WHERE c.policy!='off' AND m.deleted=0 AND (printf('%016d',m.time)||m.id)<? AND (? IS NULL OR m.chat=?) AND instr(lower(m.text),lower(?))>0 ORDER BY m.time DESC,m.id DESC LIMIT ?`).all(after,a.chat_id??null,a.chat_id??null,a.query??'',a.limit+1);
+  if(tool==='list_chats'||tool==='search_contacts') rows=this.store.db.prepare(`SELECT id,name,policy,EXISTS(SELECT 1 FROM direct_send d WHERE d.chat=chats.id) AS auto_send FROM chats WHERE policy!='off' AND id>? AND instr(unicode_lower(name),unicode_lower(?))>0 ORDER BY id LIMIT ?`).all(after,a.query??'',a.limit+1);
+  else rows=this.store.db.prepare(`SELECT m.id,m.chat AS chat_id,m.provider_id,m.sender,m.time AS timestamp_ms,m.text,printf('%016d',m.time)||m.id AS page_key FROM messages m JOIN chats c ON c.id=m.chat WHERE c.policy!='off' AND m.deleted=0 AND (printf('%016d',m.time)||m.id)<? AND (? IS NULL OR m.chat=?) AND instr(unicode_lower(m.text),unicode_lower(?))>0 ORDER BY m.time DESC,m.id DESC LIMIT ?`).all(after,a.chat_id??null,a.chat_id??null,a.query??'',a.limit+1);
   const more=rows.length>a.limit; rows=rows.slice(0,a.limit);
   const next=more?Buffer.from(JSON.stringify({scope,id:messages?rows.at(-1)!.page_key:rows.at(-1)!.id})).toString('base64url'):null;
   rows.forEach(r=>delete r.page_key);

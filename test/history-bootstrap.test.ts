@@ -73,6 +73,19 @@ test('carga inicial recupera 200 textos antigos de grupo autorizado sem evento n
   stop();wire.ev.emit('messaging-history.set',{...event,messages:[{...messages[0],key:{remoteJid:'fixture@g.us',id:'late'}}]});assert.equal(api.store.db.prepare('SELECT count(*) n FROM messages').get()!.n,200);
  }finally{stop();api.store.close();}
 });
+test('exclusão de conversa revoga rascunhos mesmo após liberar novamente',async()=>{
+ const api=setup(),wire=transport();api.store.policy('fixture@g.us','draft_and_send');
+ const draft=api.drafts.create('fixture@g.us','Não enviar: texto fictício',900);api.drafts.approve(draft.id);
+ const stop=connect(api,false,undefined,undefined,undefined,undefined,wire.factory);
+ try{
+  wire.ev.emit('connection.update',{connection:'open'});
+  wire.ev.emit('chats.delete',['fixture@g.us','not-registered@g.us']);
+  assert.equal(api.store.allowed('fixture@g.us'),false);
+  api.store.policy('fixture@g.us','draft_and_send');assert.equal(api.drafts.status(draft.id).state,'revoked');
+  await assert.rejects(()=>api.drafts.send(draft.id));
+ }finally{stop();api.store.close();}
+});
+
 test('controle do painel encerra o socket anterior antes do candidato e impede troca durante envio',()=>{
  const api=setup();let live=0,max=0;const order:string[]=[];
  const connector:typeof connect=(service,pair)=>{live++;max=Math.max(live,max);order.push(pair?'pair':'resume');service.state='open';return ()=>{live--;order.push('stop');service.state='closed';};};

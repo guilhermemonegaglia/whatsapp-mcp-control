@@ -158,7 +158,7 @@ export async function startPanel(service:Service,config:Config,connection=panelC
    const policy=z.enum(['all','off','read_only','draft_and_send','auto_send']).parse(query.get('policy')??'all');
    const kind=z.enum(['all','group','contact']).parse(query.get('kind')??'all');
    const rows=service.store.db.prepare(`SELECT * FROM (SELECT id,name,CASE WHEN id LIKE '%@g.us' THEN 'group' ELSE 'contact' END AS kind,CASE WHEN EXISTS(SELECT 1 FROM direct_send d WHERE d.chat=chats.id) THEN 'auto_send' ELSE policy END AS policy FROM chats)
-    WHERE id>? AND (instr(lower(name),lower(?))>0 OR instr(id,?)>0) AND (?='all' OR policy=?) AND (?='all' OR kind=?) ORDER BY id LIMIT 51`).all(cursor,search,search,policy,policy,kind,kind);
+    WHERE id>? AND (instr(unicode_lower(name),unicode_lower(?))>0 OR instr(id,?)>0) AND (?='all' OR policy=?) AND (?='all' OR kind=?) ORDER BY id LIMIT 51`).all(cursor,search,search,policy,policy,kind,kind);
    json(res,200,{items:rows.slice(0,50).map(row=>({...row,history:row.policy==='off'?null:service.history.coverage(String(row.id))})),next_cursor:rows.length>50?rows[49].id:null});return;
   }
   if(req.method==='GET'&&path==='/api/policy/bulk'){json(res,200,service.store.bulkPolicyStatus());return;}
@@ -226,16 +226,16 @@ export async function startPanel(service:Service,config:Config,connection=panelC
     if(exporting)throw new HttpError(409,'Já existe uma exportação em andamento.');exporting=true;
     let directory:string|undefined;
     try{
-     directory=await mkdtemp(join(tmpdir(),'wa-panel-backup-'));
+     directory=await mkdtemp(join(config.dataDir?restoreDirectory(config.dataDir):tmpdir(),'wa-panel-backup-'));
      const file=join(directory,'backup.db');await backup(service.store.db,file);
      if(process.platform!=='win32')await chmod(file,0o600);
-     const check=new DatabaseSync(file,{readOnly:true});let valid=false;
-     try{valid=check.prepare('PRAGMA integrity_check').all().every(r=>r.integrity_check==='ok')&&check.prepare('PRAGMA foreign_key_check').all().length===0;}finally{check.close();}
+     const check=new DatabaseSync(file);let valid=false;
+     try{check.exec('PRAGMA journal_mode=DELETE;');valid=check.prepare('PRAGMA integrity_check').all().every(r=>r.integrity_check==='ok')&&check.prepare('PRAGMA foreign_key_check').all().length===0;}finally{check.close();}
      if(!valid)throw new HttpError(409,'Não foi possível validar o backup.');
      service.store.audit('panel','backup_exported');
      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':`attachment; filename="whatsapp-mcp-control-${new Date().toISOString().slice(0,10)}.db"`});
      await pipeline(createReadStream(file),res);return;
-    }finally{exporting=false;if(directory){await unlink(join(directory,'backup.db')).catch(()=>{});await rmdir(directory).catch(()=>{});}}
+    }finally{exporting=false;if(directory){for(const suffix of ['','-wal','-shm','-journal'])await unlink(join(directory,'backup.db'+suffix)).catch(()=>{});await rmdir(directory).catch(()=>{});}}
    }
    if(path==='/api/policy'){
     const a=z.strictObject({chat_id:z.string().min(1).max(200),policy:z.enum(['off','read_only','draft_and_send','auto_send'])}).parse(await body(req));service.store.policy(a.chat_id,a.policy);json(res,200,{ok:true});return;

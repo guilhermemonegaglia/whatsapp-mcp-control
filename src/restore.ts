@@ -41,6 +41,8 @@ export function queueRestore(dir:string,file:string,mode:'demo'|'real'){
  validateBackup(file);
  const candidate=new DatabaseSync(file);try{
   candidate.exec("PRAGMA journal_mode=DELETE; UPDATE drafts SET state='revoked',approval=NULL WHERE state IN ('draft','approved'); UPDATE drafts SET state='unknown' WHERE state='processing';");
+  // Travels with the imported account, even if startup stops before OAuth is opened.
+  candidate.prepare("INSERT INTO metadata VALUES('oauth_account_generation',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").run(randomUUID());
  }finally{candidate.close();}
  const folder=restoreDirectory(dir),pending=join(folder,'pending.db');
  if(existsSync(pending))throw Error('Existe uma importação incompleta. Preserve a pasta restore para diagnóstico.');

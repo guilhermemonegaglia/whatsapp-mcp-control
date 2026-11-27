@@ -47,7 +47,7 @@ export function connect(service:Service,pair:boolean,onState?:(state:string)=>vo
   read('message-receipt.update',xs=>xs.forEach(({key,receipt})=>{if(key.remoteJid&&key.id&&receipt.receiptTimestamp)service.drafts.receipt(key.remoteJid,key.id,true);}));
   read('messaging-history.set',e=>receiveHistorySync(service,e));
   read('messages.delete',e=>{'keys'in e?e.keys.forEach(remove):store.remove(e.jid);});
-  read('chats.delete',ids=>ids.forEach(id=>{store.remove(id);store.db.prepare("UPDATE chats SET policy='off' WHERE id=?").run(id);}));
+  read('chats.delete',ids=>ids.forEach(id=>{if(store.db.prepare('SELECT 1 FROM chats WHERE id=?').get(id))store.policy(id,'off');store.remove(id);}));
   socket.ev.on('connection.update',e=>{
    if(stopped)return;
    if(e.connection==='open'){if(!identityOK())return;sessions.connected(selected.namespace,session.state.creds.me?.id);}

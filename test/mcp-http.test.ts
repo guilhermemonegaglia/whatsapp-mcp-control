@@ -11,11 +11,12 @@ import {startRemoteMcp,remoteOrigin} from '../src/mcp-http.js';
 import {Store} from '../src/store.js';
 import {Service} from '../src/service.js';
 import {startPanel} from '../src/panel.js';
+import {queueRestore,applyPendingRestore} from '../src/restore.js';
 
 const password='Fixture-Remote-Password!',callback='https://chatgpt.com/connector_platform_oauth_redirect';
-async function fixture(authFile=':memory:'){
+async function fixture(authFile=':memory:',accountFile=':memory:'){
  const reservation=createServer();await new Promise<void>(resolve=>reservation.listen(0,'127.0.0.1',resolve));const port=(reservation.address() as {port:number}).port;await new Promise<void>(resolve=>reservation.close(()=>resolve()));
- const origin='http://127.0.0.1:'+port,store=new Store(':memory:'),service=new Service(store,'demo');service.state='demo';
+ const origin='http://127.0.0.1:'+port,store=new Store(accountFile),service=new Service(store,'demo');service.state='demo';
  store.chat('fixture-allowed','Contato fictício');store.policy('fixture-allowed','read_only');store.chat('fixture-blocked','Privado fictício');
  const config={host:'127.0.0.1' as const,port,publicOrigin:origin,authFile,password,redirectUris:[callback]};
  const remote=await startRemoteMcp(service,config);
@@ -111,6 +112,42 @@ test('painel: conexões OAuth exigem sessão; revogação exige Origin/CSRF e bl
   assert.equal((await call('/api/remote/revoke',{id},auth)).status,200);await assert.rejects(()=>f.remote.oauth.verifyAccessToken(tokens.access_token));
   assert.equal((await call('/api/remote',undefined,auth)).json.items.length,0);
  }finally{panel.close();f.close();}
+});
+
+test('OAuth: importação invalida acessos mesmo sem abrir OAuth no primeiro reinício',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'fixture-restore-oauth-')),file=join(dir,'store.db'),authFile=join(dir,'oauth.db');
+ const f=await fixture(authFile,file);let closed=false;
+ try{
+  const client=await f.register(),flow=await f.authorize(client.client_id),tokens=await (await f.exchange(client.client_id,flow.code,flow.verifier)).json();
+  f.close();closed=true;
+  const incoming=join(dir,'incoming.db'),source=new Store(incoming);source.chat('new-account','Outra conta fictícia');source.close();
+  queueRestore(dir,incoming,'demo');assert.equal(await applyPendingRestore(dir,'demo'),true);
+  // Simulate stopping here, or restoring while remote MCP is disabled.
+  assert.equal(await applyPendingRestore(dir,'demo'),false);
+  const store=new Store(file),service=new Service(store,'demo');
+  const remote=await startRemoteMcp(service,f.config);
+  try{
+   await assert.rejects(()=>remote.oauth.verifyAccessToken(tokens.access_token));
+   await assert.rejects(()=>remote.oauth.exchangeRefreshToken(client,tokens.refresh_token,undefined,new URL(remote.url)));
+   assert.equal(remote.oauth.connections().length,0);
+   assert.ok(store.db.prepare("SELECT value FROM metadata WHERE id='oauth_account_generation'").get());
+  }finally{remote.close();store.close();}
+ }finally{if(!closed)f.close();}
+});
+
+test('OAuth: limpa cadastros vencidos sem perder acessos, consentimentos ou códigos em andamento',async()=>{
+ const f=await fixture();try{
+  const register=()=>f.remote.oauth.clientsStore.registerClient({client_name:'Fixture <script>name</script>',redirect_uris:[callback],token_endpoint_auth_method:'none',scope:'whatsapp'});
+  const active=register(),flow=await f.authorize(active.client_id),tokens=await (await f.exchange(active.client_id,flow.code,flow.verifier)).json();
+  const pending=register();await f.begin(pending.client_id);
+  const codeClient=register(),codeFlow=await f.authorize(codeClient.client_id);
+  for(let n=3;n<100;n++)register();assert.throws(register,/Limite/);
+  f.remote.oauth.db.prepare("UPDATE oauth_clients SET value=json_set(value,'$.client_id_issued_at',?)").run(Math.floor(Date.now()/1000)-3601);
+  const fresh=register();assert.equal(f.remote.oauth.db.prepare('SELECT count(*) n FROM oauth_clients').get()!.n,4);
+  assert.ok(f.remote.oauth.clientsStore.getClient(fresh.client_id));assert.ok(f.remote.oauth.clientsStore.getClient(pending.client_id));
+  await f.remote.oauth.verifyAccessToken(tokens.access_token);
+  assert.equal((await f.exchange(codeClient.client_id,codeFlow.code,codeFlow.verifier)).status,200);
+ }finally{f.close();}
 });
 
 test('consentimento: diferencia cookie, confirmação, senha e expiração sem vazar segredos',async()=>{

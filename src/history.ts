@@ -22,6 +22,7 @@ export class History {
  private meta<T extends object>(id:string,fallback:T):T{try{const row=this.store.db.prepare('SELECT value FROM metadata WHERE id=?').get(id);const value=row?JSON.parse(String(row.value)):fallback;return value&&typeof value==='object'&&!Array.isArray(value)?value:fallback;}catch{return fallback;}}
  private saveMeta(id:string,value:unknown){this.store.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(id,JSON.stringify(value));}
  private stored(chat:string){return Number(this.store.db.prepare('SELECT count(*) n FROM messages WHERE chat=? AND deleted=0').get(chat)!.n);}
+ private authorizedChats(){return this.store.db.prepare("SELECT id FROM chats WHERE policy!='off' AND id NOT LIKE '%@broadcast' AND id NOT LIKE '%@newsletter' ORDER BY id").all().map(r=>String(r.id));}
  async autoTick(){
   if(this.autoRunning||!this.fetch)return;
   const now=Date.now(),settings=this.store.settings();
@@ -33,12 +34,12 @@ export class History {
   try{
    if(job?.state==='running'&&(now>=job.until||job.settings!==signature)){job.state='expired';job.queue=[];this.saveMeta('history_daily',job);}
    if(time===settings.history_sync_time&&job?.day!==day){
-    job={day,settings:signature,until:now+3600000,queue:[],state:'running',requests:0};
+    job={day,settings:signature,until:now+3600000,queue:this.authorizedChats(),state:'running',requests:0};
     // Persist before contacting WhatsApp: a restart must not start another daily run.
     this.saveMeta('history_daily',job);this.store.audit('server','history_daily_started');
     try{await this.onDaily?.();}catch{if(this.store.db.isOpen)this.store.audit('server','history_daily_metadata_failed');}
     if(!this.store.db.isOpen)return;
-    job.queue=this.store.db.prepare("SELECT id FROM chats WHERE policy!='off' AND id NOT LIKE '%@broadcast' AND id NOT LIKE '%@newsletter' ORDER BY id").all().map(r=>String(r.id));this.saveMeta('history_daily',job);
+    job.queue=[...new Set([...job.queue,...this.authorizedChats()])];this.saveMeta('history_daily',job);
    }
    if(!job||job.state!=='running'||!this.store.db.isOpen||!this.fetch||Date.now()>=job.until||this.pending())return;
    while(job.queue.length){

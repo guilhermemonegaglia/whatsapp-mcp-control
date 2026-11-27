@@ -78,6 +78,15 @@ test('políticas, candidatos, paginação, deduplicação e exclusão',()=>{
  s.policy('a','off');assert.equal((api.call('search_messages',{query:'reunião'}).items as unknown[]).length,0);
  s.policy('a','read_only');s.remove('a','1');assert.equal((api.call('read_messages',{chat_id:'a'}).items as unknown[]).length,0);s.close();
 });
+test('pesquisas encontram maiúsculas acentuadas sem incluir conversas bloqueadas',()=>{
+ const store=new Store(':memory:');try{
+  store.chat('allowed','SÉRIE QUÍMICA');store.policy('allowed','read_only');store.message('allowed','m','sender',1,'AVALIAÇÃO DE QUÍMICA');
+  store.chat('blocked','SÉRIE QUÍMICA');const api=new Service(store,'real');
+  assert.equal((api.call('search_contacts',{query:'série química'}).items as unknown[]).length,1);
+  assert.equal((api.call('search_messages',{query:'avaliação de química'}).items as unknown[]).length,1);
+ }finally{store.close();}
+});
+
 test('credenciais e chaves persistem com serialização binária',async()=>{
  const path=join(mkdtempSync(join(tmpdir(),'wa-auth-')),'test.db');let s=new Store(path);let a=auth(s);
  a.save();await a.state.keys.set({'pre-key':{'1':{public:Buffer.from([1,2]),private:Buffer.from([3,4])}}});

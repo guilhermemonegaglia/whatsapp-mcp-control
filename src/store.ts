@@ -8,6 +8,7 @@ export class Store {
  db: DatabaseSync;
  constructor(path: string) {
   this.db = new DatabaseSync(path);
+  this.db.function('unicode_lower',{deterministic:true},value=>String(value??'').toLocaleLowerCase('pt-BR'));
   this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;
   CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, name TEXT NOT NULL, policy TEXT NOT NULL DEFAULT 'off' CHECK(policy IN ('off','read_only','draft_and_send')));

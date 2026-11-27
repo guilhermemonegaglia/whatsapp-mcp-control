@@ -48,6 +48,8 @@ test('MCP: lê ou pesquisa só o chat escolhido; repetições concorrentes e pá
  const api=setup();let calls=0;try{
   for(let n=0;n<220;n++)ingestMessage(api,message('a@g.us',`msg-${n}`,2000+n));
   api.history.fetch=async(_count,key)=>{assert.equal(key.remoteJid,'a@g.us');assert.equal(key.id,'msg-219');calls++;return 'session';};
+  await assert.rejects(api.execute('read_messages',{chat_id:'a@g.us',cursor:'invalid-cursor'}));
+  await assert.rejects(api.execute('read_messages',{chat_id:''}));assert.equal(calls,0);
   const [first,second]=await Promise.all([api.execute('read_messages',{chat_id:'a@g.us',limit:2}),api.execute('search_messages',{chat_id:'a@g.us',query:'Texto'})]);
   assert.equal(calls,1);assert.equal((first.history as any).sync.id,(second.history as any).sync.id);
   await api.execute('read_messages',{chat_id:'a@g.us',limit:2,cursor:first.next_cursor});assert.equal(calls,1);
@@ -69,6 +71,19 @@ test('falha e timeout mantêm proteção persistente; rotina e MCP compartilham 
   t.mock.timers.tick(1800000);assert.equal((await api.history.request('b@g.us',50)).state,'requested');assert.equal(calls,3);
  }finally{api.store.close();}
 });
+test('reinício durante metadados retoma a fila sem repetir a rotina diária',async(t)=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-23T06:00:00Z')});
+ const path=join(mkdtempSync(join(tmpdir(),'wa-prepare-crash-')),'fixture.db');let api=setup(path),metadata=0,calls=0;
+ let release!:()=>void;api.history.onDaily=()=>{metadata++;return new Promise<void>(resolve=>{release=resolve;});};
+ api.history.fetch=async()=>{calls++;return 'not-used';};
+ const interrupted=api.history.autoTick();api.store.close();release();await interrupted;
+ api=new Service(new Store(path),'real');try{
+  api.history.onDaily=async()=>{metadata++;};api.history.fetch=async(_count,key)=>{calls++;assert.equal(key.remoteJid,'a@g.us');return 'resumed';};
+  await api.history.autoTick();assert.equal(calls,1);assert.equal(metadata,1);assert.equal(api.history.schedule().last_run?.state,'running');
+  api.history.receive('resumed',[],true);api.store.policy('b@g.us','off');await api.history.autoTick();assert.equal(api.history.schedule().last_run?.state,'finished');
+ }finally{api.store.close();}
+});
+
 test('sem referência não inventa dados; mídia autorizada fornece referência e resposta revogada é descartada',async()=>{
  const api=setup();try{
   api.store.chat('empty');api.store.policy('empty','read_only');let calls=0;api.history.fetch=async(count,key,time)=>{calls++;assert.equal(key.id,'media');assert.equal(time,1000000);return 'media-session';};

@@ -278,3 +278,15 @@ Na aba **Conversas**, use **Aplicar permissão para todas**. Escolha Desativada,
 Sem autorização explícita, novas conversas continuam em off. A regra só é aplicada ao primeiro cadastro: mudar uma conversa individualmente para off mantém essa exceção mesmo que cheguem novos eventos ou metadados. Uma nova aplicação em lote pode substituir essa escolha, conforme informado na confirmação. A IA não recebe ferramenta para alterar permissões ou a regra padrão; os endpoints continuam administrativos, protegidos por login, Origin e CSRF. Envio direto continua sem respostas automáticas a eventos. Aplicar permissões não envia mensagens; com o serviço conectado, habilita a recepção e busca automática de histórico disponível nessas conversas, sujeita a referências válidas e limites do provedor. Conversas não identificadas ainda não entram no lote; a opção de novas conversas cobre seu cadastro posterior.
 
 A regra é persistida no banco com as políticas e participa do backup. Não exige apagar/reconstruir dados ou sessão. Como antes, modos sem envio revogam rascunhos/aprovações pendentes e o envio verifica a política novamente. A troca para auto_send também revoga rascunhos/aprovações pendentes, sem enviá-los. Resultados em processamento ou desconhecidos não são reenviados.
+
+
+## Correções de confiabilidade e segurança (2026-11-27)
+
+- A preparação de uma importação gera uma identificação nova no próprio banco; a próxima abertura do MCP remoto invalida os acessos da conta anterior mesmo se houver queda ou se o MCP estiver desativado durante a troca. Atualizar o código sem importar um banco preserva as autorizações existentes.
+- Excluir uma conversa no WhatsApp retira o acesso e revoga os rascunhos pendentes/aprovados. Uma nova liberação não restaura aprovações antigas.
+- A exportação do painel usa arquivos temporários privados no volume de dados, removidos ao terminar. Não depende do limite de 16 MB de /tmp do Docker.
+- Ao cadastrar um novo cliente OAuth, cadastros sem autorização ativa podem ser limpos após uma hora. Consentimentos e códigos ainda válidos são preservados.
+- A fila diária é salva antes da consulta de metadados e retomada após reinício dentro da janela, sem iniciar uma segunda rotina no mesmo dia.
+- Pesquisas no painel e no MCP reconhecem maiúsculas/minúsculas acentuadas, como QUÍMICA e química. Isso não remove acentos nem equivale a buscar quimica.
+
+Validação automatizada: 73 testes, typecheck e build, com dados fictícios. Não há envio real nos testes.

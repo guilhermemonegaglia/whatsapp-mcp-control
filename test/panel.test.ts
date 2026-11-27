@@ -15,9 +15,9 @@ import {auth as waAuth} from '../src/auth.js';
 import {validateBackup} from '../src/restore.js';
 
 const password='Fixture-password-at-least-ten!';
-async function fixture(dataDir?:string,network?:{origin:string;allowLan:boolean},bootstrap=false){
+async function fixture(dataDir?:string,network?:{origin:string;allowLan:boolean},bootstrap=false,storePath=':memory:'){
  const origin=network?.origin??'http://127.0.0.1:8787',host=new URL(origin).host;
- const store=new Store(':memory:');store.chat('fixture','<script>nome não confiável</script>');store.chat('blocked','Bloqueado');store.policy('fixture','draft_and_send');
+ const store=new Store(storePath);store.chat('fixture','<script>nome não confiável</script>');store.chat('blocked','Bloqueado');store.policy('fixture','draft_and_send');
  const api=new Service(store,bootstrap?'real':'demo');let starts=0;
  if(bootstrap){const credentials=waAuth(store);credentials.state.creds.me={id:'15550001111:1@s.whatsapp.net',name:'Conta fictícia'};credentials.save();}
  const connection:PanelConnection={start(){starts++;},stop(){},qr:()=> 'QR-FICTICIO-SEM-CONTA',sync:async()=>({mode:'demo'}),...(bootstrap?{bootstrap(backup:string){new WhatsAppSession(store).prepare(backup);},rollback(){new WhatsAppSession(store).rollback();}}:{})};
@@ -159,6 +159,21 @@ test('painel avançado: preferências validadas, filtros, atividade privada e re
   const otherId=list.find((s:any)=>!s.current).id;
   assert.equal((await f.http('/api/sessions/revoke',{...auth,data:{session_id:otherId}})).status,200);
   assert.equal((await f.http('/api/settings',other)).status,401);assert.equal((await f.http('/api/settings',auth)).status,200);
+ }finally{f.close();}
+});
+
+test('painel: backup maior que 16 MB usa o volume privado e remove a cópia temporária',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'wa-large-backup-')),f=await fixture(dir,undefined,false,join(dir,'source.db'));
+ try{
+  f.store.db.prepare('INSERT INTO metadata VALUES(?,?)').run('large-fixture','x'.repeat(17*1024*1024));
+  f.store.chat('fixture','SÉRIE QUÍMICA');const auth=await f.login();
+  assert.equal((await f.http('/api/chats?search='+encodeURIComponent('série química'),auth)).json.items.length,1);
+  const result=await f.http('/api/backup',{...auth,data:{confirmation:'EXPORTAR'}});assert.equal(result.status,200);assert.ok(result.buffer.length>16*1024*1024);
+  assert.equal(result.buffer[18],1);assert.equal(result.buffer[19],1); // Standalone SQLite file; no WAL is required.
+  const file=join(dir,'exported.db');writeFileSync(file,result.buffer);assert.equal(validateBackup(file).version,5);
+  // Cleanup may finish on the next event-loop turn after the response ends.
+  for(let attempt=0;attempt<20&&readdirSync(join(dir,'restore')).length;attempt++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(readdirSync(join(dir,'restore')),[]);
  }finally{f.close();}
 });
 

@@ -19,7 +19,8 @@ export function remoteOrigin(value:string,behindTlsProxy=false){
 }
 export async function startRemoteMcp(service:Service,config:RemoteConfig){
  const issuer=remoteOrigin(config.publicOrigin,config.behindTlsProxy),resource=new URL('/mcp',issuer);
- const oauth=new McpOAuth(config.authFile,issuer,resource,config.password,config.redirectUris,service.mode);
+ const generation=service.store.db.prepare("SELECT value FROM metadata WHERE id='oauth_account_generation'").get()?.value;
+ const oauth=new McpOAuth(config.authFile,issuer,resource,config.password,config.redirectUris,generation?JSON.stringify([service.mode,generation]):service.mode);
  // Chromium aplica form-action também aos redirects após POST. Permite somente
  // as origens dos callbacks previamente autorizados; o backend valida a URI exata.
  const callbackOrigins=[...new Set(config.redirectUris.map(uri=>new URL(uri).origin))].join(' ');

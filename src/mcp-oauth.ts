@@ -47,6 +47,11 @@ export class McpOAuth implements OAuthServerProvider {
     if(input.redirect_uris.length<1||input.redirect_uris.length>5||input.redirect_uris.some(uri=>!redirectUris.includes(uri)))throw new InvalidClientMetadataError('Callback não autorizado pelo operador.');
     if(!['none','client_secret_post'].includes(input.token_endpoint_auth_method??'client_secret_post'))throw new InvalidClientMetadataError('Método não suportado.');
     if(input.scope&&input.scope!==oauthScope)throw new InvalidClientMetadataError('Escopo não suportado.');
+    const now=Date.now();
+    const stale=this.db.prepare(`SELECT id FROM oauth_clients c WHERE json_extract(c.value,'$.client_id_issued_at')<?
+     AND NOT EXISTS(SELECT 1 FROM oauth_families f WHERE f.client=c.id AND f.revoked=0 AND f.expires>?)
+     AND NOT EXISTS(SELECT 1 FROM oauth_grants g WHERE g.kind='code' AND json_extract(g.value,'$.client_id')=c.id AND json_extract(g.value,'$.expires')>?)`).all(Math.floor(now/1000)-3600,now,now);
+    for(const row of stale)if(![...this.pending.values()].some(p=>p.client.client_id===row.id&&p.expires>now))this.db.prepare('DELETE FROM oauth_clients WHERE id=?').run(String(row.id));
     if(Number(this.db.prepare('SELECT count(*) n FROM oauth_clients').get()!.n)>=100)throw new InvalidClientMetadataError('Limite de clientes atingido.');
     const value={...input,client_id:randomUUID(),client_id_issued_at:Math.floor(Date.now()/1000)};
     this.db.prepare('INSERT INTO oauth_clients VALUES(?,?)').run(value.client_id,JSON.stringify(value));return value;
