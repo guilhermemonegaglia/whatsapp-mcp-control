@@ -1,16 +1,20 @@
+<img src="web/icon.png" alt="Whatsapp MCP Control icon" width="96">
+
 # Whatsapp MCP Control
 
-Conecte seu WhatsApp ao ChatGPT ou a outro cliente MCP. Você usa o painel web para vincular o celular, escolher quais conversas a IA pode consultar e controlar o envio de mensagens de texto.
+[<kbd>Português (Brasil)</kbd>](README.pt-BR.md)
 
-O container funciona como um **dispositivo vinculado** ao seu WhatsApp. Ele reúne o painel e o servidor MCP. A IA atua quando o cliente chama uma ferramenta. O serviço dispensa uma chave de API de IA.
+Connect your WhatsApp account to ChatGPT or another MCP client. Use the web dashboard to link your phone, choose which chats the AI can read, and control when it can send text messages.
 
-[Versão 1.0.0 e histórico de mudanças](CHANGELOG.md)
+The Docker container acts as a **linked device** and runs both the dashboard and the MCP server. The AI acts when the client calls a tool. You don't need an AI API key.
 
-## Instalação com Docker Compose
+[Version 1.0.0 and changelog (Portuguese)](CHANGELOG.md)
 
-Você precisa de Git para baixar o projeto e Docker com Compose para executar o serviço. A imagem já inclui o Node.js e as dependências da aplicação. [Instalação do Docker Compose](https://docs.docker.com/compose/install/).
+## Install with Docker Compose
 
-### 1. Baixe o projeto e crie a senha
+You need Git to download the project and Docker with Compose to run it. The image includes Node.js and the application dependencies. [Install Docker Compose](https://docs.docker.com/compose/install/).
+
+### 1. Download the project and create a password
 
 ```sh
 git clone https://github.com/guilhermemonegaglia/whatsapp-mcp-control.git
@@ -18,54 +22,54 @@ cd whatsapp-mcp-control
 mkdir secrets
 ```
 
-Em um editor de texto, salve **somente a senha do painel** em `secrets/panel-password.txt`, em UTF-8 sem BOM. Use de 10 a 256 caracteres, com pelo menos uma letra minúscula, uma maiúscula e um caractere especial, como `!`, `@` ou `#`. Evite espaços no início ou no fim. Mantenha a senha, o arquivo `.env` e os backups fora do Git.
+In a text editor, save **only the dashboard password** in `secrets/panel-password.txt`, using UTF-8 without a BOM. Use 10 to 256 characters, including a lowercase letter, an uppercase letter, and a special character such as `!`, `@`, or `#`. Keep spaces out of the beginning and end. Keep the password, your `.env` file, and backups out of Git.
 
-No Linux, proteja a pasta de senhas com `chmod 700 secrets` e o arquivo com `chmod 600 secrets/panel-password.txt`. Se o Docker Engine padrão não conseguir ler o arquivo dentro do container, dê acesso de leitura ao grupo do usuário `node` da imagem, de GID 1000, com `sudo chgrp 1000 secrets/panel-password.txt` e `chmod 640 secrets/panel-password.txt`. [Como o Compose monta arquivos de segredo](https://docs.docker.com/reference/compose-file/container-spec/#secrets).
+On Linux, protect the directory with `chmod 700 secrets` and the file with `chmod 600 secrets/panel-password.txt`. If a standard Docker Engine installation cannot read the file inside the container, grant read access to the image's `node` group (GID 1000) with `sudo chgrp 1000 secrets/panel-password.txt` and `chmod 640 secrets/panel-password.txt`. [How Compose mounts secrets](https://docs.docker.com/reference/compose-file/container-spec/#secrets).
 
-### 2. Suba o painel
+### 2. Start the dashboard
 
 ```sh
 docker compose up -d --build
 docker compose ps
 ```
 
-Na máquina que roda o Docker, abra [http://127.0.0.1:8787/](http://127.0.0.1:8787/) e entre com a senha que você criou. A primeira execução abre o **modo demonstração**, com dados fictícios. Se o Docker estiver em outro computador, veja [como acessar o painel no homelab](docs/HOMELAB.md).
+On the machine running Docker, open [http://127.0.0.1:8787/](http://127.0.0.1:8787/) and sign in with your password. By default, the dashboard starts in **demo mode** with sample data. If it opens in Portuguese, select **English** under **Configurações → Preferências → Idioma**. If Docker runs on another machine, see the [homelab access guide (Portuguese)](docs/HOMELAB.md).
 
-### 3. Vincule seu WhatsApp
+### 3. Link your WhatsApp account
 
-Na pasta do projeto, crie um arquivo chamado `.env` com a linha `WA_MODE=real`. Se o arquivo já existir, altere apenas essa configuração. Aplique com:
+Create a `.env` file in the project directory with the line `WA_MODE=real`. If the file already exists, change only that setting. Apply the change:
 
 ```sh
 docker compose up -d
 ```
 
-1. Abra **Conexão → Conectar WhatsApp** no painel.
-2. No celular, abra **WhatsApp → Dispositivos conectados → Conectar dispositivo** e escaneie o QR Code.
-3. Se a conversa que você quer ainda não aparecer no painel, use **Conexão → Atualizar contatos**.
-4. Na aba **Conversas**, escolha **Somente leitura** para testar com uma conversa.
+1. Open **Connection → Connect WhatsApp** in the dashboard.
+2. On your phone, open **WhatsApp → Linked devices → Link a device** and scan the QR code.
+3. If the chat you want is missing, choose **Connection → Refresh contacts**.
+4. Under **Chats**, set one chat to **Read only** to try it out.
 
-## Escolha o acesso da IA
+## Choose what the AI can access
 
-| Permissão | O que a IA pode fazer |
+| Permission | What the AI can do |
 | --- | --- |
-| **Desativada** | Nenhum acesso à conversa. É o padrão. |
-| **Somente leitura** | Ler e pesquisar mensagens. |
-| **Rascunhos** | Preparar um texto. Você confere o destinatário e aprova na aba **Rascunhos**. O envio é uma ação separada. |
-| **Envio direto** | Enviar texto na conversa com a autorização que você já concedeu no painel. |
+| **Disabled** | No access to the chat. This is the default. |
+| **Read only** | Read and search messages. |
+| **Drafts** | Prepare a message for you to review and approve under **Drafts**. Sending is a separate action. |
+| **Direct sending** | Send messages in the chat using the permission you already granted in the dashboard. |
 
-**Conversas → Aplicar permissão para todas** permite mudar o acesso em lote. O painel tem opções separadas para incluir grupos e estender a regra às novas conversas. A IA só usa as permissões que você configurar.
+Use **Chats → Apply permission to all** to change permissions in bulk. Separate options let you include groups and apply the rule to new chats. The AI can use only the permissions you grant.
 
-### Como o histórico chega
+### How message history syncs
 
-A sincronização diária ocorre às **03:00**, por padrão no horário de Brasília. Você pode ajustar o horário em **Configurações → Preferências**. Fora dessa rotina, listar conversas usa o banco local. A primeira leitura ou busca em uma conversa específica pode pedir mais histórico só daquela conversa, respeitando o intervalo de 30 minutos entre pedidos.
+The daily sync runs at **3:00 a.m. Brasília time** by default. You can change it under **Settings → Preferences**. Outside the scheduled sync, listing chats uses the local database. The first page of a read or search for a specific chat can request more history for that chat, with at least 30 minutes between requests.
 
-O conector tem como meta carregar **200 textos recentes por conversa autorizada**. A quantidade disponível depende do WhatsApp. Se precisar tentar carregar mensagens anteriores ao vínculo, use **Conexão → Sincronizar últimas 200**. Esse fluxo cria um backup e pede um novo QR Code da mesma conta.
+The connector aims to load **200 recent text messages per authorized chat**. The amount available depends on WhatsApp. To try loading messages from before you linked the account, choose **Connection → Sync latest 200**. This creates a backup and prompts you to scan a new QR code with the same account.
 
-## Use no ChatGPT
+## Connect to ChatGPT
 
-O mesmo container oferece o MCP remoto em uma porta separada. Mantenha o painel privado e use um proxy HTTPS, como um Cloudflare Tunnel, para encaminhar o subdomínio do MCP para `http://127.0.0.1:8791` no host Docker. Preserve o cabeçalho `Host` público e encaminhe todos os caminhos desse subdomínio para incluir a descoberta e a autorização OAuth.
+The same container serves remote MCP on a separate port. Keep the dashboard private and use an HTTPS proxy such as Cloudflare Tunnel to forward the MCP subdomain to `http://127.0.0.1:8791` on the Docker host. Preserve the public `Host` header and forward all paths on the subdomain so discovery and OAuth can work.
 
-Acrescente ao `.env` e troque o domínio pelo seu:
+Add these settings to `.env` and replace the example domain with your own:
 
 ```dotenv
 WA_MCP_HTTP_ENABLED=true
@@ -73,27 +77,27 @@ WA_MCP_PUBLIC_ORIGIN=https://whatsapp.example.com
 WA_MCP_BEHIND_TLS_PROXY=true
 ```
 
-1. Com o proxy configurado, aplique a mudança com `docker compose up -d`.
-2. Em **Clientes MCP**, confira a URL do servidor. Neste exemplo, ela é `https://whatsapp.example.com/mcp`.
-3. No ChatGPT pelo navegador, adicione a URL como servidor MCP personalizado com autenticação **OAuth**. Instale a integração criada e conclua a autorização na página do Whatsapp MCP Control usando a senha do painel. A disponibilidade depende da sua conta e das configurações do ChatGPT. [Guia oficial de configuração](https://developers.openai.com/api/docs/guides/custom-mcp-server).
-4. Selecione a integração em uma conversa com o ChatGPT e peça “Consulte o estado da conexão do meu WhatsApp”. Depois, teste com “Liste as conversas que posso consultar”.
+1. With the proxy configured, run `docker compose up -d`.
+2. Under **MCP clients**, check the server URL. In this example, it is `https://whatsapp.example.com/mcp`.
+3. In ChatGPT on the web, add the URL as a custom MCP server with **OAuth**. Install the integration and complete authorization on the Whatsapp MCP Control page using your dashboard password. Availability depends on your ChatGPT account and settings. [Official setup guide](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+4. Select the integration in a ChatGPT conversation and ask “Check the status of my WhatsApp connection.” Then try “List the WhatsApp chats I can read.”
 
-Você pode revogar o acesso em **Clientes MCP → Conexões autorizadas**. O callback padrão é `https://chatgpt.com/connector_platform_oauth_redirect`. Se o cliente indicar outro, passe a lista JSON com as URLs exatas em `WA_MCP_REDIRECT_URIS` no ambiente do serviço em `compose.yaml`. [Autenticação MCP no ChatGPT](https://developers.openai.com/plugins/build/auth).
+You can revoke access under **MCP clients → Authorized connections**. The default callback is `https://chatgpt.com/connector_platform_oauth_redirect`. If your client uses a different callback, set `WA_MCP_REDIRECT_URIS` to a JSON list of exact URLs in the service environment in `compose.yaml`. [MCP authentication in ChatGPT](https://developers.openai.com/plugins/build/auth).
 
-## Mantenha seus dados
+## Back up and maintain your data
 
-O volume Docker `whatsapp_data` guarda o banco SQLite, a sessão do WhatsApp e as permissões. Esses dados sobrevivem ao reinício e à recriação do container. Use uma instância por conta e preserve o volume. **Evite `docker compose down -v`**, que apaga o volume.
+The `whatsapp_data` Docker volume stores the SQLite database, WhatsApp session, and chat permissions. It persists across container restarts and recreation. Use one instance per account and keep the volume. **Avoid `docker compose down -v`**, which deletes it.
 
-- **Backup:** abra **Manutenção → Exportar backup**. Guarde o arquivo `.db` em local privado, porque ele contém mensagens e credenciais da conta.
-- **Importação:** abra **Manutenção → Importar backup**, revise e confirme. Reinicie com `docker compose restart whatsapp`. A importação substitui o banco do modo em uso, incluindo conta e permissões. Ao restaurar, autorize novamente o cliente MCP. O WhatsApp também pode pedir novo pareamento.
-- **Atualização:** exporte um backup antes. Na pasta do projeto clonado, rode `git pull --ff-only` e `docker compose up -d --build`.
+- **Backup.** Open **Maintenance → Export backup**. Keep the `.db` file in a private location because it contains messages and account credentials.
+- **Restore.** Open **Maintenance → Import backup**, review the details, and confirm. Run `docker compose restart whatsapp`. Importing replaces the database for the current mode, including the account and permissions. Authorize your MCP client again after restoring. WhatsApp may also ask you to link the account again.
+- **Update.** Export a backup first. In the cloned project directory, run `git pull --ff-only` and `docker compose up -d --build`.
 
-## Se algo não funcionar
+## Troubleshooting
 
-- **Painel indisponível:** execute `docker compose ps` e `docker compose logs --tail=50 whatsapp`. Confira se o arquivo de senha existe e se o container tem permissão para lê-lo. O endereço padrão só abre na máquina que roda o Docker, salvo quando acessado por um túnel SSH. [Acesso pela rede local ou por túnel](docs/HOMELAB.md).
-- **Conversas ou mensagens ausentes:** confira se o painel está no modo real, se o WhatsApp está conectado e se a conversa tem acesso de leitura. O histórico local pode estar incompleto.
-- **Resultado do envio desconhecido:** confira no WhatsApp antes de tentar de novo. Se a ferramenta `send_message` perdeu a resposta, repetir a mesma solicitação com o mesmo `request_id` recupera o resultado registrado. Uma chave nova representa outro envio.
+- **Dashboard is unavailable.** Run `docker compose ps` and `docker compose logs --tail=50 whatsapp`. Check whether the password file exists and the container can read it. The default address is accessible on the Docker host or through an SSH tunnel. [LAN and SSH access (Portuguese)](docs/HOMELAB.md).
+- **Chats or messages are missing.** Check that the dashboard is in real mode, WhatsApp is connected, and the chat has read access. Local history may be incomplete.
+- **A send has an unknown outcome.** Check WhatsApp before trying again. If the response to `send_message` was lost, repeat the same request with the same `request_id` to retrieve the recorded result. A new key means a new send.
 
-O projeto usa Baileys, uma integração não oficial que pode sofrer mudanças, desconexões e restrições de conta. O suporte é a mensagens de texto. Consultar o histórico não marca mensagens como lidas, e um envio submetido ainda pode estar sem confirmação de entrega.
+The project uses Baileys, an unofficial WhatsApp integration that may be affected by changes, disconnections, and account restrictions. The connector supports text messages. Reading history does not mark messages as read. A submitted message can still be awaiting delivery confirmation.
 
-Para instalar em um servidor doméstico, veja [Docker no homelab](docs/HOMELAB.md).
+For a home server installation, see [Docker on a homelab (Portuguese)](docs/HOMELAB.md).
