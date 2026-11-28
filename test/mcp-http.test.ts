@@ -161,3 +161,37 @@ test('consentimento: diferencia cookie, confirmação, senha e expiração sem v
   const outcomes=f.store.db.prepare("SELECT outcome FROM activity WHERE event='remote_authorization_failed'").all().map(r=>r.outcome);assert.deepEqual(outcomes,['COOKIE_MISSING','CONFIRMATION_MISMATCH','PASSWORD_MISMATCH','FLOW_EXPIRED']);assert.ok(!JSON.stringify(outcomes).includes(wrongPassword));
  }finally{f.close();}
 });
+
+test('consentimento: variantes da rota não contornam as cinco tentativas',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1800000000000});
+ const f=await fixture();try{
+  const client=await f.register(),flow=await f.begin(client.client_id);
+  const wrong=new URLSearchParams({...flow.body,password:'Wrong-Fixture-Only!'}),headers={Cookie:flow.cookie,Origin:f.origin};
+  for(let n=0;n<5;n++){const r=await f.call('/consent',wrong,headers);assert.equal(r.status,400);await r.text();}
+  for(const route of ['/consent','/consent/','/CONSENT']){const r=await f.call(route,wrong,headers);assert.equal(r.status,429);await r.text();}
+ }finally{f.close();t.mock.timers.reset();}
+});
+
+test('OAuth: falhas não gastam cota e clientes no mesmo proxy têm cotas de tokens separadas',async()=>{
+ const f=await fixture();try{
+  const first=await f.register(),firstFlow=await f.authorize(first.client_id);
+  let tokens=await (await f.exchange(first.client_id,firstFlow.code,firstFlow.verifier)).json();
+  const second=await f.register(),secondFlow=await f.authorize(second.client_id);
+  const other=await (await f.exchange(second.client_id,secondFlow.code,secondFlow.verifier)).json();
+  const refresh=(id:string,token:string)=>f.call('/token',new URLSearchParams({grant_type:'refresh_token',client_id:id,refresh_token:token,resource:f.remote.url}));
+  for(let n=0;n<60;n++){
+   const r=await refresh(n%2?first.client_id:`unknown-client-${n}`,'invalid-fixture-token');assert.equal(r.status,400);await r.text();
+  }
+  for(let n=0;n<49;n++){const r=await refresh(first.client_id,tokens.refresh_token);assert.equal(r.status,200);tokens=await r.json();}
+  const limited=await refresh(first.client_id,tokens.refresh_token);assert.equal(limited.status,429);await limited.text();
+  const independent=await refresh(second.client_id,other.refresh_token);assert.equal(independent.status,200);await independent.json();
+  await f.remote.oauth.verifyAccessToken(tokens.access_token);
+ }finally{f.close();}
+});
+
+test('OAuth: cadastro inválido não bloqueia registro legítimo atrás do mesmo proxy',async()=>{
+ const f=await fixture();try{
+  for(let n=0;n<25;n++){const r=await f.call('/register',{redirect_uris:['https://invalid.example/callback'],token_endpoint_auth_method:'none'});assert.equal(r.status,400);await r.text();}
+  assert.ok((await f.register()).client_id);
+ }finally{f.close();}
+});

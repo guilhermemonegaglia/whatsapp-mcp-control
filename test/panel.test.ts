@@ -170,7 +170,7 @@ test('painel: backup maior que 16 MB usa o volume privado e remove a cópia temp
   assert.equal((await f.http('/api/chats?search='+encodeURIComponent('série química'),auth)).json.items.length,1);
   const result=await f.http('/api/backup',{...auth,data:{confirmation:'EXPORTAR'}});assert.equal(result.status,200);assert.ok(result.buffer.length>16*1024*1024);
   assert.equal(result.buffer[18],1);assert.equal(result.buffer[19],1); // Standalone SQLite file; no WAL is required.
-  const file=join(dir,'exported.db');writeFileSync(file,result.buffer);assert.equal(validateBackup(file).version,5);
+  const file=join(dir,'exported.db');writeFileSync(file,result.buffer);assert.equal(validateBackup(file).version,6);
   // Cleanup may finish on the next event-loop turn after the response ends.
   for(let attempt=0;attempt<20&&readdirSync(join(dir,'restore')).length;attempt++)await new Promise(resolve=>setTimeout(resolve,10));
   assert.deepEqual(readdirSync(join(dir,'restore')),[]);

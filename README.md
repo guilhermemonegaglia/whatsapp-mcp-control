@@ -1,5 +1,7 @@
 # Whatsapp MCP Control
 
+Versão **1.0.0**. Veja as funcionalidades, correções e limites desta release no [histórico de versões](CHANGELOG.md).
+
 Repositório: [guilhermemonegaglia/whatsapp-mcp-control](https://github.com/guilhermemonegaglia/whatsapp-mcp-control).
 
 Conector local em TypeScript estrito, Baileys e SQLite. A IA cliente usa ferramentas para consultar mensagens e preparar textos. Não é um chatbot dentro do WhatsApp; não responde automaticamente e não precisa de API de modelo. Baileys é uma integração não oficial, sujeita a mudanças, desconexões e restrições de conta.
@@ -290,3 +292,18 @@ A regra é persistida no banco com as políticas e participa do backup. Não exi
 - Pesquisas no painel e no MCP reconhecem maiúsculas/minúsculas acentuadas, como QUÍMICA e química. Isso não remove acentos nem equivale a buscar quimica.
 
 Validação automatizada: 73 testes, typecheck e build, com dados fictícios. Não há envio real nos testes.
+
+## Correções após a auditoria de segurança (2026-11-28)
+
+- Todas as variantes aceitas da rota de consentimento, incluindo `/consent/`, compartilham o limite de cinco tentativas por minuto. Host, Origin, cookie e CSRF continuam obrigatórios.
+- A troca/renovação de tokens usa cota por cliente cadastrado, em vez do IP compartilhado do proxy: até 50 trocas bem-sucedidas em 15 minutos por cliente. Respostas de falha não consomem essa cota; cadastros OAuth inválidos também não consomem a cota de registro. O teto global de 600 requisições por minuto e os limites públicos de cadastro/consentimento continuam protegendo recursos. Isso não garante disponibilidade contra qualquer ataque de volume.
+- Exclusões recebidas guardam somente os IDs da conversa/mensagem. Se o histórico trouxer depois aquele ID, o texto não é gravado novamente nem usado como referência de histórico. Os marcadores sobrevivem ao reinício e ao backup, inclusive quando a exclusão chegou antes da mensagem ou do cadastro da conversa. A regra depende dos eventos de exclusão recebidos; não identifica retroativamente exclusões desconhecidas pelo conector.
+- A migração 6 é automática e preserva a sessão. Backups válidos com o esquema anterior 5 continuam aceitos e são migrados na abertura; novos backups usam o esquema 6. A validação de esquema, integridade, permissões e invalidação de aprovações/OAuth na importação continua aplicada.
+
+As regressões usam HTTP local, buffer real Baileys com socket falso e bancos fictícios. Elas não comprovam a ordem de entrega do WhatsApp real, e os testes não enviam mensagens nem alteram políticas da conta real.
+
+## Arquivos privados e publicação do repositório
+
+O `.gitignore` exclui configuração `.env` (preservando `.env.example`), dependências/build, bancos SQLite e auxiliares, sessões, segredos, arquivos de senha, chaves, backups, pacotes temporários e artefatos locais. O `.dockerignore` usa uma lista explícita dos arquivos necessários à imagem. Dados reais e credenciais não devem ser adicionados com `git add -f`.
+
+Antes de tornar o repositório público, confira também os arquivos já rastreados e o histórico: alterar `.gitignore` não remove conteúdo de commits anteriores. Na preparação da release 1.0.0, a checagem de padrões de segredos e caminhos privados não identificou credenciais reais ou bancos nos arquivos e blobs históricos examinados. A URL com usuário e senha fictícios em um teste verifica a rejeição de credenciais na origem. Essa checagem não é uma garantia exaustiva sobre qualquer conteúdo futuro.

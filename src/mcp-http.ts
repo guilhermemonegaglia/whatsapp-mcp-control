@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { mcpAuthRouter,createOAuthMetadata } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { mcpAuthRouter,createOAuthMetadata,type AuthRouterOptions } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { createMcpServer } from './mcp.js';
 import { McpOAuth,oauthScope,ConsentError } from './mcp-oauth.js';
 import type { Service } from './service.js';
@@ -37,8 +37,6 @@ export async function startRemoteMcp(service:Service,config:RemoteConfig){
   if(origin&&![issuer.origin,'https://chatgpt.com'].includes(origin)){res.status(403).json({error:'invalid_origin'});return;}
   if(Date.now()-windowStart>=60000){windowStart=Date.now();count=0;attempts=0;}
   if(++count>600){res.set('Retry-After','60').status(429).json({error:'rate_limit'});return;}
-  // Limite é global, sem confiar em X-Forwarded-For controlado pelo cliente.
-  if(req.path==='/consent'&&req.method==='POST'&&++attempts>5){res.set('Retry-After','60').status(429).send('Muitas tentativas. Aguarde um minuto.');return;}
   if(origin)res.set('Access-Control-Allow-Origin',origin);
   next();
  });
@@ -46,7 +44,11 @@ export async function startRemoteMcp(service:Service,config:RemoteConfig){
  app.get('/oauth.css',(_req,res)=>res.type('css').send('html{color-scheme:dark;font:15px system-ui;background:#141414;color:#eee}main{max-width:440px;margin:6vh auto;padding:28px;background:#2c2c2c;border:1px solid #3c3c3c;border-radius:14px}h1{font-size:24px}p{line-height:1.6;color:#c4c4c4;overflow-wrap:anywhere}label{display:block;margin:24px 0}input[type=password]{display:block;box-sizing:border-box;width:100%;padding:12px;margin-top:8px;background:#141414;border:1px solid #646464;border-radius:8px;color:#fff}.check{line-height:1.6}button{width:100%;padding:13px;background:#3c3c3c;color:#fff;border:1px solid #646464;border-radius:8px;cursor:pointer}@media(max-width:520px){main{margin:20px 8px;padding:22px}}'));
  app.get('/healthz',(_req,res)=>res.json({ok:true}));
  // O SDK publica discovery, registro, PKCE S256, token e revogação.
- const options={provider:oauth,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[oauthScope],resourceName:'Whatsapp MCP Control'};
+ const options:AuthRouterOptions={provider:oauth,issuerUrl:issuer,resourceServerUrl:resource,scopesSupported:[oauthScope],resourceName:'Whatsapp MCP Control',clientRegistrationOptions:{rateLimit:{skipFailedRequests:true}},tokenOptions:{rateLimit:{
+  // Somente trocas bem-sucedidas consomem a cota do cliente; IP do túnel não é identidade.
+  skipFailedRequests:true,
+  keyGenerator:req=>{const id=req.body?.client_id;return typeof id==='string'&&oauth.clientsStore.getClient(id)?`client:${id}`:'invalid-client';}
+ }}};
  app.get('/.well-known/oauth-authorization-server',(_req,res)=>res.json({...createOAuthMetadata(options),authorization_response_iss_parameter_supported:true,revocation_endpoint_auth_methods_supported:['none','client_secret_post']}));
  // Inclui issuer também nos redirects de erro produzidos pelo SDK (RFC 9207).
  app.use('/authorize',(_req,res,next)=>{
@@ -59,6 +61,8 @@ export async function startRemoteMcp(service:Service,config:RemoteConfig){
  });
  app.post('/consent',express.urlencoded({extended:false,limit:'8kb',parameterLimit:10}),(req,res)=>{
   if(req.headers.origin!==issuer.origin){res.status(403).send('Origem inválida.');return;}
+  // Dentro da rota, todas as variantes aceitas pelo Express compartilham o limite.
+  if(++attempts>5){res.set('Retry-After','60').status(429).send('Muitas tentativas. Aguarde um minuto.');return;}
   try{
    const value=z.strictObject({request:z.string().max(64),csrf:z.string().max(64),password:z.string().max(256),approve:z.literal('yes')}).parse(req.body);
    const cookie=req.headers.cookie?.match(/(?:^|;\s*)wa_oauth=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];

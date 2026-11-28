@@ -49,7 +49,7 @@ test('permissão em lote: falha reverte permissões, autorizações e rascunhos 
 });
 
 test('backup: regra de novas conversas incluída e valores inválidos recusados',()=>{
- const file=join(mkdtempSync(join(tmpdir(),'wa-bulk-backup-')),'fixture.db');const store=new Store(file);store.bulkPolicy('read_only',false,true);store.close();assert.equal(validateBackup(file).version,5);
+ const file=join(mkdtempSync(join(tmpdir(),'wa-bulk-backup-')),'fixture.db');const store=new Store(file);store.bulkPolicy('read_only',false,true);store.close();assert.equal(validateBackup(file).version,6);
  const changed=new Store(file);changed.db.prepare("UPDATE metadata SET value=? WHERE id='new_chat_policy'").run(JSON.stringify({contacts:'invalid',groups:'off'}));changed.close();assert.throws(()=>validateBackup(file));
 });
 

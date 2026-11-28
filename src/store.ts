@@ -49,6 +49,11 @@ export class Store {
     INSERT INTO activity(time,source,event,outcome) VALUES(CAST(unixepoch('subsec')*1000 AS INTEGER),'server','direct_send_disabled','ok');
    END;
    INSERT INTO migrations VALUES(5); COMMIT;`);
+  if(!this.db.prepare('SELECT 1 FROM migrations WHERE version=6').get())this.db.exec(`BEGIN IMMEDIATE;
+   CREATE TABLE message_deletions(chat TEXT NOT NULL,provider_id TEXT NOT NULL,PRIMARY KEY(chat,provider_id));
+   INSERT INTO message_deletions SELECT DISTINCT chat,provider_id FROM messages WHERE deleted=1;
+   UPDATE messages SET text='' WHERE deleted=1;
+   INSERT INTO migrations VALUES(6); COMMIT;`);
  }
  audit(source:string,event:string,outcome='ok'){
   this.db.prepare('INSERT INTO activity(time,source,event,outcome) VALUES(?,?,?,?)').run(Date.now(),source,event,outcome);
@@ -114,9 +119,18 @@ export class Store {
  }
  message(chat: string, provider: string, sender: string, time: number, text: string) {
   this.chat(chat); if(!this.allowed(chat)) return;
+  if(this.isDeleted(chat,provider))return;
   const id=createHash('sha256').update(JSON.stringify([chat,provider,sender])).digest('hex');
   this.db.prepare('INSERT INTO messages(id,chat,provider_id,sender,time,text) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text').run(id,chat,provider,sender,time,text.slice(0,65536));
  }
- remove(chat: string, provider?: string) { this.db.prepare('UPDATE messages SET text=\'\',deleted=1 WHERE chat=? AND (? IS NULL OR provider_id=?)').run(chat,provider??null,provider??null); }
+ isDeleted(chat:string,provider:string){return !!this.db.prepare('SELECT 1 FROM message_deletions WHERE chat=? AND provider_id=?').get(chat,provider);}
+ remove(chat: string, provider?: string) {
+  this.db.exec('SAVEPOINT delete_message');try{
+   if(provider!==undefined)this.db.prepare('INSERT OR IGNORE INTO message_deletions VALUES(?,?)').run(chat,provider);
+   else this.db.prepare('INSERT OR IGNORE INTO message_deletions SELECT chat,provider_id FROM messages WHERE chat=?').run(chat);
+   this.db.prepare('UPDATE messages SET text=\'\',deleted=1 WHERE chat=? AND (? IS NULL OR provider_id=?)').run(chat,provider??null,provider??null);
+   this.db.exec('RELEASE delete_message');
+  }catch(error){this.db.exec('ROLLBACK TO delete_message; RELEASE delete_message');throw error;}
+ }
  close(){this.db.close();}
 }

@@ -9,6 +9,7 @@ export function ingestMessage(service: Service, message: WAMessage) {
  service.store.chat(key.remoteJid);
  service.lastSync = new Date().toISOString();
  if (!service.store.allowed(key.remoteJid)) return service.store.hasAllowedCounterpart(key.remoteJid)?'blocked_linked_identity':'blocked_policy';
+ if (service.store.isDeleted(key.remoteJid,key.id)) return 'deleted_message';
  rememberHistoryAnchor(service.store,message);
  const content = normalizeMessageContent(message.message);
  const text = content?.conversation ?? content?.extendedTextMessage?.text;

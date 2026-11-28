@@ -16,7 +16,7 @@ test('idioma: configurações antigas usam português, preferência persiste e e
   store.saveSettings({timezone:'UTC',draft_ttl_seconds:600,page_limit:20});assert.equal(store.settings().language,'en');assert.equal(store.settings().draft_ttl_seconds,600);
   assert.throws(()=>store.saveSettings({...store.settings(),language:'fr'}));assert.equal(store.settings().language,'en');
  }finally{store.close();}
- assert.equal(validateBackup(file).version,5);
+ assert.equal(validateBackup(file).version,6);
 });
 
 test('traduções: troca de idioma e interpolação preservam dados literais e marcadores de código',()=>{

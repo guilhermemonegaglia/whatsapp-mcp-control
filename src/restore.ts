@@ -12,17 +12,19 @@ export const MAX_BACKUP_BYTES=100*1024*1024;
 const manifestSchema=z.strictObject({id:z.string().uuid(),sha:z.string().regex(/^[a-f0-9]{64}$/),mode:z.enum(['demo','real']),created:z.number().int()});
 const digest=(file:string)=>createHash('sha256').update(readFileSync(file)).digest('hex');
 const schema=(db:DatabaseSync)=>db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').all();
-let expected:string|undefined;
-function expectedSchema(){if(!expected){const reference=new Store(':memory:');try{expected=JSON.stringify(schema(reference.db));}finally{reference.close();}}return expected;}
+let expected:{current:string;legacy:string}|undefined;
+function expectedSchema(){if(!expected){const reference=new Store(':memory:');try{const rows=schema(reference.db);expected={current:JSON.stringify(rows),legacy:JSON.stringify(rows.filter(r=>r.tbl_name!=='message_deletions'))};}finally{reference.close();}}return expected;}
 export function validateBackup(file:string){
  const size=statSync(file).size;if(size<100||size>MAX_BACKUP_BYTES)throw Error('Tamanho de backup inválido.');
  const db=new DatabaseSync(file,{readOnly:true});
  try{
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
   // Só aceita o schema exato da aplicação. Não executa SQL/triggers enviados pelo arquivo.
-  if(JSON.stringify(schema(db))!==expectedSchema())throw Error('Schema não suportado.');
+  const actual=JSON.stringify(schema(db)),expected=expectedSchema();
+  const version=actual===expected.current?6:actual===expected.legacy?5:0;
+  if(!version)throw Error('Schema não suportado.');
   const versions=db.prepare('SELECT version FROM migrations ORDER BY version').all().map(r=>Number(r.version));
-  if(JSON.stringify(versions)!=='[1,2,3,4,5]')throw Error('Versão de backup não suportada.');
+  if(JSON.stringify(versions)!==JSON.stringify(Array.from({length:version},(_,i)=>i+1)))throw Error('Versão de backup não suportada.');
   if(db.prepare('PRAGMA integrity_check').all().some(r=>r.integrity_check!=='ok')||db.prepare('PRAGMA foreign_key_check').all().length)throw Error('Backup inconsistente.');
   const settings=db.prepare("SELECT value FROM metadata WHERE id='panel_settings'").get();
   if(settings)settingsSchema.parse(JSON.parse(String(settings.value)));
@@ -30,7 +32,7 @@ export function validateBackup(file:string){
   if(futurePolicy)newChatPolicySchema.parse(JSON.parse(String(futurePolicy.value)));
   const sessionRow=db.prepare("SELECT value FROM metadata WHERE id='wa_session'").get();const session=sessionRow?sessionSchema.parse(JSON.parse(String(sessionRow.value))):undefined;
   const count=(table:string)=>Number(db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n);
-  return {bytes:size,chats:count('chats'),messages:count('messages'),drafts:count('drafts'),session_saved:!!db.prepare('SELECT 1 FROM auth WHERE id=?').get(authKey(session?.active.namespace??'','creds')),version:5};
+  return {bytes:size,chats:count('chats'),messages:count('messages'),drafts:count('drafts'),session_saved:!!db.prepare('SELECT 1 FROM auth WHERE id=?').get(authKey(session?.active.namespace??'','creds')),version};
  }finally{db.close();}
 }
 export function restoreDirectory(dir:string){const target=join(dir,'restore');mkdirSync(target,{recursive:true,mode:0o700});return target;}

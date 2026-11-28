@@ -5,7 +5,7 @@
     "type": "git",
     "url": "git+https://github.com/guilhermemonegaglia/whatsapp-mcp-control.git"
   },
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
